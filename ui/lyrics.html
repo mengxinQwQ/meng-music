@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>桌面歌词</title>
+    <style>
+      /* 自定义属性只放在 html 上：写在 body 上会覆盖 html 的内联值，导致设置不生效。 */
+      html {
+        --lyrics-color: #ffffff;
+        --lyrics-size: 42px;
+        --lyrics-font: "Microsoft YaHei", "PingFang SC", sans-serif;
+        --lyrics-align: center;
+        --lyrics-align-items: center;
+        --lyrics-trans-size: 18px;
+      }
+      html, body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        user-select: none;
+        cursor: default;
+      }
+      body.is-draggable { cursor: grab; }
+      #lyrics-shell {
+        display: flex;
+        height: auto;
+        min-height: 100%;
+        flex-direction: column;
+        align-items: var(--lyrics-align-items);
+        justify-content: center;
+        gap: 6px;
+        padding: 10px 24px;
+        text-align: var(--lyrics-align);
+        paint-order: stroke fill;
+      }
+      #lyrics-line {
+        max-width: 100%;
+        color: var(--lyrics-color);
+        font-family: var(--lyrics-font);
+        font-size: var(--lyrics-size);
+        font-weight: 700;
+        line-height: 1.2;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #lyrics-line:empty::before { content: "桌面歌词"; opacity: 0.55; }
+      #lyrics-trans {
+        max-width: 100%;
+        color: var(--lyrics-color);
+        font-family: var(--lyrics-font);
+        opacity: 0.82;
+        font-size: var(--lyrics-trans-size);
+        line-height: 1.3;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #lyrics-trans:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <main id="lyrics-shell">
+      <div id="lyrics-line"></div>
+      <div id="lyrics-trans"></div>
+    </main>
+    <script type="module" src="./lyrics.ts"></script>
+  </body>
+</html>

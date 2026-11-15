@@ -1,0 +1,1309 @@
+use super::{
+    library_root, now_string, DISABLED_PAGES_FILE, FAVORITES_FILE, PLAYBACK_STATE_FILE,
+    PLAYLISTS_FILE, PLAY_HISTORY_FILE, SEARCH_HISTORY_FILE, SHORTCUTS_FILE,
+    UNAVAILABLE_TRACKS_FILE,
+};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Seek, Write};
+use std::path::Path;
+use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+
+const EXTERNAL_MATCHES_FILE: &str = "external-matches.json";
+const TRACK_OFFSETS_FILE: &str = "track-offsets.json";
+
+const BACKUP_JSON_FILES: &[&str] = &[
+    FAVORITES_FILE,
+    PLAYLISTS_FILE,
+    SEARCH_HISTORY_FILE,
+    PLAY_HISTORY_FILE,
+    PLAYBACK_STATE_FILE,
+    UNAVAILABLE_TRACKS_FILE,
+    DISABLED_PAGES_FILE,
+    SHORTCUTS_FILE,
+    "loudness.json",
+    "lyrics-offsets.json",
+    "lyrics-bindings.json",
+    "video-pages-cache.json",
+    "external-matches.json",
+    "track-offsets.json",
+];
+const BACKUP_BACKGROUND_FILES: &[&str] = &[
+    "background.jpg",
+    "background.jpeg",
+    "background.png",
+    "background.webp",
+    "background.bmp",
+    "background.img",
+];
+// 背景图现有限制为 50 MiB；总量给 13 个 JSON 留余量，同时限制 ZIP 解压后的内存占用。
+const MAX_IMPORT_ENTRY_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_IMPORT_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+#[tauri::command]
+pub async fn export_data() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(export_data_blocking)
+        .await
+        .map_err(|error| format!("数据导出任务失败：{error}"))?
+}
+
+#[tauri::command]
+pub async fn import_data(mode: Option<String>) -> Result<Option<String>, String> {
+    let playlists_only = mode.as_deref() == Some("playlists");
+    tauri::async_runtime::spawn_blocking(move || import_data_blocking(playlists_only))
+        .await
+        .map_err(|error| format!("数据导入任务失败：{error}"))?
+}
+
+fn export_data_blocking() -> Result<Option<String>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .set_file_name("meng-music-playlists.zip")
+        .add_filter("Zip", &["zip"])
+        .save_file()
+    else {
+        return Ok(None);
+    };
+
+    let root = library_root()?;
+    let file = File::create(&path)
+        .map_err(|error| format!("无法创建备份文件 {}：{error}", path.display()))?;
+    export_library_at(file)?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+fn export_data_at<W: Write + Seek>(root: &Path, output: W) -> Result<W, String> {
+    let files = {
+        let guard = crate::storage::lock_storage()?;
+        export_snapshot(&guard, root)?
+    };
+    let mut zip = zip::ZipWriter::new(output);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        zip.start_file(&name, options)
+            .map_err(|error| format!("无法写入备份条目 {name}：{error}"))?;
+        zip.write_all(&bytes)
+            .map_err(|error| format!("无法写入备份条目 {name}：{error}"))?;
+    }
+    zip.finish()
+        .map_err(|error| format!("无法完成备份文件：{error}"))
+}
+
+fn export_snapshot(
+    guard: &crate::storage::StorageGuard,
+    root: &Path,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut files = Vec::new();
+    if root.exists() {
+        for entry in fs::read_dir(root)
+            .map_err(|error| format!("无法读取数据目录 {}：{error}", root.display()))?
+        {
+            let path = entry
+                .map_err(|error| format!("无法读取数据目录项：{error}"))?
+                .path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(file_name) = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+            else {
+                continue;
+            };
+            if file_name.contains(".tmp")
+                || file_name.ends_with(".backup")
+                || matches!(
+                    file_name.as_str(),
+                    "favorites.v1.bak.json" | "playlists.v1.bak.json"
+                )
+            {
+                continue;
+            }
+            let bytes = crate::storage::read(guard, &path)
+                .map_err(|error| format!("无法读取数据文件 {}：{error}", path.display()))?;
+            files.push((file_name, bytes));
+        }
+    }
+    Ok(files)
+}
+
+fn export_library_at<W: Write + Seek>(output: W) -> Result<W, String> {
+    let files = {
+        let guard = crate::storage::lock_storage()?;
+        let playlists = super::playlists::read_playlists(&guard)?;
+        let favorites = super::favorites::read_favorites(&guard)?;
+        vec![
+            (
+                "playlists.json".to_owned(),
+                serde_json::to_vec(&playlists).map_err(|_| "无法编码歌单资料库。".to_owned())?,
+            ),
+            (
+                "favorites.json".to_owned(),
+                serde_json::to_vec(&favorites).map_err(|_| "无法编码收藏资料库。".to_owned())?,
+            ),
+        ]
+    };
+    let mut zip = zip::ZipWriter::new(output);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        zip.start_file(&name, options)
+            .map_err(|error| format!("无法写入导出条目 {name}：{error}"))?;
+        zip.write_all(&bytes)
+            .map_err(|error| format!("无法写入导出条目 {name}：{error}"))?;
+    }
+    zip.finish()
+        .map_err(|error| format!("无法完成导出文件：{error}"))
+}
+
+fn import_data_blocking(playlists_only: bool) -> Result<Option<String>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Zip", &["zip"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+
+    import_library_at(&path, playlists_only)?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// 只导入歌单与收藏：歌单逐条新建，收藏按条目去重合并，不覆盖现有数据。
+fn import_library_at(path: &Path, playlists_only: bool) -> Result<(usize, usize), String> {
+    let file = File::open(path)
+        .map_err(|error| format!("无法打开导入文件 {}：{error}", path.display()))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|error| format!("不是有效的压缩包：{error}"))?;
+    let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| format!("无法读取压缩包条目：{error}"))?;
+        let name = entry.name().to_owned();
+        if name != "playlists.json" && name != "favorites.json" {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        entry
+            .take(MAX_IMPORT_TOTAL_BYTES)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("无法读取 {name}：{error}"))?;
+        files.insert(name, bytes);
+    }
+    if files.is_empty() {
+        return Err("压缩包里没有 playlists.json 或 favorites.json。".to_owned());
+    }
+
+    let guard = crate::storage::lock_storage()?;
+    let mut imported_playlists = 0usize;
+    let mut imported_favorites = 0usize;
+
+    if let Some(bytes) = files.get("playlists.json") {
+        let imported: super::playlists::PlaylistsFile =
+            serde_json::from_slice(bytes).map_err(|error| format!("歌单文件无效：{error}"))?;
+        let playlists_path = super::playlists::playlists_path(&guard)?;
+        let mut current = super::playlists::read_playlists(&guard)?;
+        let mut names: HashSet<String> = current
+            .playlists
+            .iter()
+            .map(|playlist| playlist.name.clone())
+            .collect();
+        for playlist in imported.playlists {
+            let base = playlist.name.trim().to_owned();
+            let mut name = if base.is_empty() {
+                "导入歌单".to_owned()
+            } else {
+                base
+            };
+            if names.contains(&name) {
+                let mut suffix = 1;
+                loop {
+                    suffix += 1;
+                    let candidate = if suffix == 2 {
+                        format!("{name}（导入）")
+                    } else {
+                        format!("{name}（导入{suffix}）")
+                    };
+                    if !names.contains(&candidate) {
+                        name = candidate;
+                        break;
+                    }
+                }
+            }
+            names.insert(name.clone());
+            current.playlists.push(super::playlists::Playlist {
+                id: Uuid::new_v4().to_string(),
+                name,
+                created_at: now_string(),
+                items: playlist.items,
+                cover: playlist.cover,
+            });
+            imported_playlists += 1;
+        }
+        super::playlists::write_playlists(&guard, &playlists_path, &current)?;
+    }
+
+    if !playlists_only {
+        if let Some(bytes) = files.get("favorites.json") {
+            let imported: super::favorites::FavoritesFile =
+                serde_json::from_slice(bytes).map_err(|error| format!("收藏文件无效：{error}"))?;
+            let favorites_path = super::favorites::favorites_path(&guard)?;
+            let mut current = super::favorites::read_favorites(&guard)?;
+            let mut ids: HashSet<String> = current
+                .items
+                .iter()
+                .map(|entry| entry.entry_id().to_owned())
+                .collect();
+            for entry in imported.items {
+                if ids.insert(entry.entry_id().to_owned()) {
+                    current.items.push(entry);
+                    imported_favorites += 1;
+                }
+            }
+            super::favorites::write_favorites(&guard, &favorites_path, &current)?;
+        }
+    }
+
+    Ok((imported_playlists, imported_favorites))
+}
+fn read_import_files<R: Read + Seek>(input: R) -> Result<(Vec<(String, Vec<u8>)>, usize), String> {
+    let mut archive =
+        zip::ZipArchive::new(input).map_err(|error| format!("备份文件不是有效 zip：{error}"))?;
+    let mut files = Vec::<(String, Vec<u8>)>::new();
+    let mut names = HashSet::new();
+    let mut skipped = 0;
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|error| format!("无法读取备份条目 #{index}：{error}"))?;
+        let name = entry.name().to_owned();
+        if entry.is_dir()
+            || !BACKUP_JSON_FILES.contains(&name.as_str())
+                && !BACKUP_BACKGROUND_FILES.contains(&name.as_str())
+        {
+            skipped += 1;
+            continue;
+        }
+        if !names.insert(name.clone()) {
+            return Err(format!("备份包含重复条目 {name}。"));
+        }
+        if entry.size() > MAX_IMPORT_ENTRY_BYTES
+            || total.saturating_add(entry.size()) > MAX_IMPORT_TOTAL_BYTES
+        {
+            return Err(format!("备份条目 {name} 超过大小上限。"));
+        }
+        let mut bytes = Vec::new();
+        entry
+            .take(MAX_IMPORT_ENTRY_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("无法解压备份条目 {name}：{error}"))?;
+        total = total.saturating_add(bytes.len() as u64);
+        if bytes.len() as u64 > MAX_IMPORT_ENTRY_BYTES || total > MAX_IMPORT_TOTAL_BYTES {
+            return Err(format!("备份条目 {name} 超过大小上限。"));
+        }
+        if name.ends_with(".json") {
+            let json: serde_json::Value = serde_json::from_slice(&bytes)
+                .map_err(|error| format!("备份条目 {name} 的 JSON 格式损坏：{error}"))?;
+            if !json.is_object() {
+                return Err(format!("备份条目 {name} 的格式损坏。"));
+            }
+            validate_backup_json(&name, &bytes)?;
+        }
+        files.push((name, bytes));
+    }
+
+    Ok((files, skipped))
+}
+
+fn import_data_at<R: Read + Seek>(
+    root: &Path,
+    input: R,
+    write_file: impl FnMut(&crate::storage::StorageGuard, &Path, &[u8]) -> std::io::Result<()>,
+) -> Result<(usize, usize), String> {
+    let (files, skipped) = read_import_files(input)?;
+    let guard = crate::storage::lock_storage()?;
+    import_files_at(&guard, root, files, skipped, write_file)
+}
+
+fn validate_external_matches_json(bytes: &[u8]) -> Result<(), String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let version = value
+        .get("version")
+        .and_then(|item| item.as_u64())
+        .unwrap_or(1);
+    if version != 1 {
+        return Err("unsupported external matches version".to_owned());
+    }
+    if !value
+        .get("records")
+        .is_some_and(|records| records.is_array())
+    {
+        return Err("external matches records must be an array".to_owned());
+    }
+    Ok(())
+}
+
+fn validate_track_offsets_json(bytes: &[u8]) -> Result<(), String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if value.get("version").and_then(|item| item.as_u64()) != Some(1) {
+        return Err("unsupported track offsets version".to_owned());
+    }
+    let offsets = value
+        .get("offsets")
+        .and_then(|item| item.as_object())
+        .ok_or_else(|| "track offsets must be an object".to_owned())?;
+    if offsets.values().any(|item| !item.is_object()) {
+        return Err("track offset entries must be objects".to_owned());
+    }
+    Ok(())
+}
+
+fn validate_backup_json(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let result = match name {
+        FAVORITES_FILE => super::favorites::validate_import_json(name, bytes),
+        PLAYLISTS_FILE => super::playlists::validate_import_json(name, bytes),
+        SEARCH_HISTORY_FILE => super::history::validate_search_import_json(name, bytes),
+        PLAY_HISTORY_FILE => super::history::validate_play_import_json(name, bytes),
+        PLAYBACK_STATE_FILE => super::playback_state::validate_import_json(name, bytes),
+        UNAVAILABLE_TRACKS_FILE => super::unavailable::validate_import_json(name, bytes),
+        DISABLED_PAGES_FILE => super::disabled_pages::validate_import_json(name, bytes),
+        SHORTCUTS_FILE => super::shortcut_config::validate_import_json(name, bytes),
+        "loudness.json" => super::loudness_store::validate_import_json(name, bytes),
+        "lyrics-offsets.json" | "lyrics-bindings.json" | "video-pages-cache.json" => {
+            crate::lyrics::validate_import_json(name, bytes)
+        }
+        "external-matches.json" => validate_external_matches_json(bytes),
+        "track-offsets.json" => validate_track_offsets_json(bytes),
+        _ => unreachable!("backup JSON dispatch must cover the whitelist"),
+    };
+    result.map_err(|_| format!("备份条目 {name} 的数据结构或版本无效。"))
+}
+
+fn import_files_at(
+    guard: &crate::storage::StorageGuard,
+    root: &Path,
+    files: Vec<(String, Vec<u8>)>,
+    skipped: usize,
+    mut write_file: impl FnMut(&crate::storage::StorageGuard, &Path, &[u8]) -> std::io::Result<()>,
+) -> Result<(usize, usize), String> {
+    for (name, _) in &files {
+        match fs::symlink_metadata(root.join(name)) {
+            Ok(metadata) if !metadata.file_type().is_file() => {
+                return Err(format!("现有路径 {name} 不是普通文件。"));
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("无法检查现有文件 {name}：{error}"));
+            }
+            _ => {}
+        }
+    }
+    fs::create_dir_all(root)
+        .map_err(|error| format!("无法创建数据目录 {}：{error}", root.display()))?;
+    for (name, bytes) in &files {
+        if matches!(
+            name.as_str(),
+            FAVORITES_FILE | PLAYLISTS_FILE | PLAYBACK_STATE_FILE
+        ) && serde_json::from_slice::<serde_json::Value>(bytes)
+            .ok()
+            .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64))
+            == Some(2)
+        {
+            super::entries::backup_before_v2(guard, &root.join(name))?;
+        }
+    }
+    let snapshot = root.join(format!(".import-rollback-{}", Uuid::new_v4()));
+    fs::create_dir(&snapshot).map_err(|error| format!("无法创建回滚快照：{error}"))?;
+    let mut existed = HashSet::new();
+    for (name, _) in &files {
+        let target = root.join(name);
+        if target.exists() {
+            if let Err(error) = crate::storage::copy(guard, &target, snapshot.join(name)) {
+                let _ = fs::remove_dir_all(&snapshot);
+                return Err(format!("无法保存 {name} 的回滚快照：{error}"));
+            }
+            existed.insert(name.clone());
+        }
+    }
+    let mut written = Vec::new();
+    for (name, bytes) in &files {
+        written.push(name.as_str());
+        if let Err(error) = write_file(guard, &root.join(name), bytes) {
+            let mut rollback_errors = Vec::new();
+            for written_name in written {
+                let target = root.join(written_name);
+                let restored = if existed.contains(written_name) {
+                    crate::storage::copy(guard, snapshot.join(written_name), &target).map(|_| ())
+                } else {
+                    crate::storage::remove_file(guard, &target).or_else(|remove_error| {
+                        if remove_error.kind() == std::io::ErrorKind::NotFound {
+                            Ok(())
+                        } else {
+                            Err(remove_error)
+                        }
+                    })
+                };
+                if let Err(restore_error) = restored {
+                    rollback_errors.push(format!("{written_name}: {restore_error}"));
+                }
+            }
+            if !rollback_errors.is_empty() {
+                return Err(format!(
+                    "回滚未完成（快照保留在 {}）：{}；原错误：{error}",
+                    snapshot.display(),
+                    rollback_errors.join("；")
+                ));
+            }
+            fs::remove_dir_all(&snapshot).map_err(|cleanup_error| {
+                format!(
+                    "回滚已完成，但无法删除快照 {}：{cleanup_error}",
+                    snapshot.display()
+                )
+            })?;
+            return Err(format!("写入 {name} 失败并已回滚：{error}"));
+        }
+    }
+    fs::remove_dir_all(&snapshot).map_err(|error| {
+        format!(
+            "文件已导入，但无法删除回滚快照 {}：{error}",
+            snapshot.display()
+        )
+    })?;
+    Ok((files.len(), skipped))
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::io::{Cursor, Error};
+    use std::path::PathBuf;
+
+    fn temp_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("bili-backup-test-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    fn backup(entries: &[(&str, &[u8])]) -> Cursor<Vec<u8>> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in entries {
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap()
+    }
+
+    fn declared_json_files(source: &str) -> Vec<&str> {
+        let mut names = Vec::new();
+        for (position, _) in source.match_indices("const") {
+            if position > 0 && source.as_bytes()[position - 1].is_ascii_alphanumeric() {
+                continue;
+            }
+            let tail = &source[position + 5..];
+            if !tail.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let tail = tail.trim_start();
+            let end = tail
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(tail.len());
+            if !tail[..end].ends_with("_FILE") {
+                continue;
+            }
+            let mut rest = &tail[end..];
+            let mut valid = true;
+            for token in [":", "&", "str", "=", "\""] {
+                if let Some(next) = rest.trim_start().strip_prefix(token) {
+                    rest = next;
+                } else {
+                    valid = false;
+                    break;
+                }
+            }
+            if valid {
+                if let Some(end) = rest.find('"') {
+                    let name = &rest[..end];
+                    if name.ends_with(".json") {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn every_declared_json_file_has_an_explicit_backup_decision() {
+        // Ratchet guard (棘轮守卫), not a complete Rust AST analysis.
+        // Visibility prefixes are irrelevant; whitespace/newlines around tokens are accepted.
+        for declaration in [
+            "const X_FILE: &str = \"index.json\";",
+            "pub const X_FILE : & str = \"index.json\";",
+            "pub(crate) const\nX_FILE\n:\n&str\n=\n\"index.json\";",
+        ] {
+            assert_eq!(declared_json_files(declaration), ["index.json"]);
+        }
+        let excluded = [
+            "index.json",        // Audio cache index lives in cache/audio/, not the backed-up root.
+            "window-state.json", // 主窗口尺寸/位置，存在应用数据目录，不属于资料库备份。
+        ];
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut directories = vec![root.clone()];
+        let mut seen = HashSet::new();
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    let source = fs::read_to_string(&path).unwrap();
+                    for name in declared_json_files(&source) {
+                        assert!(
+                            BACKUP_JSON_FILES.contains(&name) || excluded.contains(&name),
+                            "{}: {name} has no explicit backup decision",
+                            path.display()
+                        );
+                        seen.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+        for name in BACKUP_JSON_FILES.iter().chain(excluded.iter()) {
+            assert!(
+                seen.contains(*name),
+                "{name} is no longer declared; review the decision list"
+            );
+        }
+    }
+
+    #[test]
+    fn every_backup_json_file_round_trips() {
+        let source = temp_root();
+        let target = temp_root();
+        let mut expected = BTreeMap::new();
+        let track = serde_json::json!({"bvid": "BV1GF4X6MEb1", "title": "备份测试歌曲",
+            "uploader": "测试作者", "thumbnailUrl": "https://example.test/cover.jpg",
+            "durationSeconds": 123, "addedAt": "123"});
+        for &name in BACKUP_JSON_FILES {
+            let value = match name {
+                "favorites.json" => serde_json::json!({"version": 1, "items": [track.clone()]}),
+                "search-history.json" => {
+                    serde_json::json!({"version": 1, "items": [{"keyword": "音乐", "searchedAt": "123", "count": 2}]})
+                }
+                "play-history.json" => {
+                    serde_json::json!({"version": 1, "items": [{"bvid": "BV1GF4X6MEb1", "title": "备份测试歌曲", "uploader": "测试作者", "thumbnailUrl": "https://example.test/cover.jpg", "durationSeconds": 123, "lastPlayedAt": "123", "count": 2}]})
+                }
+                "unavailable-tracks.json" => {
+                    serde_json::json!({"version": 1, "items": [{"bvid": "BV1GF4X6MEb1", "reason": "测试原因", "markedAt": 123}]})
+                }
+                "loudness.json" => {
+                    serde_json::json!({"version": 1, "items": [{"key": "BV1GF4X6MEb1:123", "lufs": -12.0, "measuredAt": 123}]})
+                }
+                "playlists.json" => {
+                    serde_json::json!({"version": 1, "playlists": [{"id": "test-list", "name": "测试歌单", "createdAt": "123", "items": [track.clone()]}]})
+                }
+                "playback-state.json" => {
+                    serde_json::json!({"version": 1, "queue": [track.clone()], "currentIndex": 0,
+                    "positionSeconds": 12.5, "page": null, "cid": null, "savedAt": 123})
+                }
+                "disabled-pages.json" => {
+                    serde_json::json!({"version": 1, "videos": {"BV1GF4X6MEb1": [123]}})
+                }
+                "shortcuts.json" => serde_json::json!({"version": 1, "bindings": {
+                    "previous": null, "playPause": "Ctrl+P", "next": null, "volumeUp": null, "volumeDown": null}}),
+                "lyrics-offsets.json" => {
+                    serde_json::json!({"version": 1, "offsets": {"BV1GF4X6MEb1:123": 250}})
+                }
+                "lyrics-bindings.json" => {
+                    serde_json::json!({"version": 1, "bindings": {"BV1GF4X6MEb1:123": {"song_id": "123", "song_name": "测试歌曲", "singer": "测试作者", "source": "manual", "confidence": 1.0, "checked_at": 123}}})
+                }
+                "video-pages-cache.json" => {
+                    serde_json::json!({"version": 1, "entries": {"BV1GF4X6MEb1": {"videos": 1, "pages": [{"cid": 123, "page": 1, "part": "测试分P", "duration": 123}], "cached_at": 123}}})
+                }
+                "external-matches.json" => serde_json::json!({"version": 1, "records": []}),
+                "track-offsets.json" => {
+                    serde_json::json!({"version": 1, "offsets": {"BV1GF4X6MEb1": {"start": 3, "end": 210}}})
+                }
+                other => panic!("add representative backup content for {other}"),
+            };
+            fs::write(source.join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+            expected.insert(name, value);
+        }
+        let archive = export_data_at(&source, Cursor::new(Vec::new())).unwrap();
+        assert_eq!(
+            import_data_at(&target, archive, |_guard, path, bytes| fs::write(
+                path, bytes
+            ))
+            .unwrap(),
+            (BACKUP_JSON_FILES.len(), 0)
+        );
+        for (name, value) in expected {
+            let restored: serde_json::Value =
+                serde_json::from_slice(&fs::read(target.join(name)).unwrap()).unwrap();
+            assert_eq!(restored, value, "{name}");
+        }
+        assert_eq!(
+            fs::read_dir(&target).unwrap().count(),
+            BACKUP_JSON_FILES.len()
+        );
+        fs::remove_dir_all(source).unwrap();
+        fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
+    fn import_legacy_selection_field_keeps_other_settings() {
+        let root = temp_root();
+        let zip = backup(&[(
+            SHORTCUTS_FILE,
+            br#"{"version":1,"\u006d\u0061\u0073\u0063\u006f\u0074":"nuomi","bindings":{"previous":"Ctrl+Left","playPause":"Ctrl+P","next":null,"volumeUp":null,"volumeDown":null}}"#,
+        )]);
+        assert_eq!(
+            import_data_at(&root, zip, crate::storage::write_bytes_atomic).unwrap(),
+            (1, 0)
+        );
+        let settings: super::super::shortcut_config::Shortcuts =
+            serde_json::from_slice(&fs::read(root.join(SHORTCUTS_FILE)).unwrap()).unwrap();
+        assert_eq!(settings.bindings.previous.as_deref(), Some("Ctrl+Left"));
+        assert_eq!(settings.bindings.play_pause.as_deref(), Some("Ctrl+P"));
+        assert_eq!(
+            serde_json::to_value(settings).unwrap(),
+            serde_json::json!({"version": 1, "bindings": {
+                "previous": "Ctrl+Left", "playPause": "Ctrl+P", "next": null,
+                "volumeUp": null, "volumeDown": null
+            }})
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn import_skips_unknown_entries_and_counts_them() {
+        let root = temp_root();
+        let zip = backup(&[
+            (FAVORITES_FILE, br#"{"version":1,"items":[]}"#),
+            ("surprise.json", b"{}"),
+            ("nested/playlists.json", b"{}"),
+            ("background.png", b"image"),
+        ]);
+        assert_eq!(
+            import_data_at(&root, zip, |_guard, path, bytes| fs::write(path, bytes)).unwrap(),
+            (2, 2)
+        );
+        assert_eq!(
+            fs::read(root.join(FAVORITES_FILE)).unwrap(),
+            br#"{"version":1,"items":[]}"#
+        );
+        assert!(!root.join("surprise.json").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_json_rejects_entire_backup_before_writing() {
+        let root = temp_root();
+        fs::write(root.join(FAVORITES_FILE), b"old").unwrap();
+        let zip = backup(&[
+            (FAVORITES_FILE, br#"{"version":1,"items":[]}"#),
+            (PLAYLISTS_FILE, b"invalid"),
+        ]);
+        assert!(
+            import_data_at(&root, zip, |_guard, path, bytes| fs::write(path, bytes))
+                .unwrap_err()
+                .contains("JSON 格式损坏")
+        );
+        assert_eq!(fs::read(root.join(FAVORITES_FILE)).unwrap(), b"old");
+        assert!(!root.join(PLAYLISTS_FILE).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_second_write_restores_overwritten_files() {
+        let root = temp_root();
+        fs::write(root.join(FAVORITES_FILE), b"old-favorites").unwrap();
+        fs::write(root.join(PLAYLISTS_FILE), b"old-playlists").unwrap();
+        let zip = backup(&[
+            (FAVORITES_FILE, br#"{"version":1,"items":[]}"#),
+            (PLAYLISTS_FILE, br#"{"version":1,"playlists":[]}"#),
+        ]);
+        let mut writes = 0;
+        let error = import_data_at(&root, zip, |_guard, path, bytes| {
+            writes += 1;
+            if writes == 2 {
+                fs::write(path, b"partial")?;
+                return Err(Error::other("injected failure"));
+            }
+            fs::write(path, bytes)
+        })
+        .unwrap_err();
+        assert!(error.contains("已回滚"));
+        assert_eq!(
+            fs::read(root.join(FAVORITES_FILE)).unwrap(),
+            b"old-favorites"
+        );
+        assert_eq!(
+            fs::read(root.join(PLAYLISTS_FILE)).unwrap(),
+            b"old-playlists"
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_rollback_reports_files_snapshot_and_original_error() {
+        let root = temp_root();
+        fs::write(root.join(FAVORITES_FILE), b"old-favorites").unwrap();
+        fs::write(root.join(PLAYLISTS_FILE), b"old-playlists").unwrap();
+        let zip = backup(&[
+            (FAVORITES_FILE, br#"{"version":1,"items":[]}"#),
+            (PLAYLISTS_FILE, br#"{"version":1,"playlists":[]}"#),
+        ]);
+        let mut writes = 0;
+        let error = import_data_at(&root, zip, |_guard, path, bytes| {
+            writes += 1;
+            if writes == 2 {
+                let snapshot = fs::read_dir(&root)?
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| {
+                        path.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with(".import-rollback-")
+                    })
+                    .unwrap();
+                fs::remove_file(snapshot.join(FAVORITES_FILE))?;
+                return Err(Error::other("injected write failure"));
+            }
+            fs::write(path, bytes)
+        })
+        .unwrap_err();
+        assert!(error.starts_with("回滚未完成（快照保留在 "));
+        assert!(error.contains(".import-rollback-"));
+        assert!(error.contains("favorites.json:"));
+        assert!(error.contains("原错误：injected write failure"));
+        assert_eq!(
+            fs::read(root.join(FAVORITES_FILE)).unwrap(),
+            br#"{"version":1,"items":[]}"#
+        );
+        assert_eq!(
+            fs::read(root.join(PLAYLISTS_FILE)).unwrap(),
+            b"old-playlists"
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn disabled_pages_are_importable_from_backup() {
+        assert!(super::BACKUP_JSON_FILES.contains(&super::DISABLED_PAGES_FILE));
+    }
+    fn concurrent_writer(
+        root: PathBuf,
+        operation: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> (
+        std::thread::JoinHandle<Result<(), String>>,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Receiver<()>,
+    ) {
+        let (attempt_tx, attempt) = std::sync::mpsc::channel();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            crate::storage::set_test_root(root);
+            crate::storage::before_lock(move || attempt_tx.send(()).unwrap());
+            let result = operation();
+            done_tx.send(()).unwrap();
+            result
+        });
+        (thread, attempt, done)
+    }
+
+    fn new_play() -> super::super::TrackSnapshotInput {
+        super::super::TrackSnapshotInput {
+            bvid: "BV1rW4y1Q7o7".into(),
+            title: "new".into(),
+            uploader: "u".into(),
+            thumbnail_url: String::new(),
+            duration_seconds: 1,
+        }
+    }
+
+    fn imported_history() -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({"version":1,"items":[{
+            "bvid":"BV1GF4X6MEb1","title":"imported","uploader":"u",
+            "thumbnailUrl":"","durationSeconds":1,"lastPlayedAt":"1","count":1
+        }]}))
+        .unwrap()
+    }
+
+    fn wait_for_blocked_writer(done: &std::sync::mpsc::Receiver<()>) -> bool {
+        // Negative assertion: after the writer reaches lock_storage, give it at least
+        // 200 ms to report completion. No sleep is used to construct the interleaving.
+        matches!(
+            done.recv_timeout(std::time::Duration::from_millis(200)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        )
+    }
+
+    #[test]
+    fn concurrent_lyrics_offsets_preserve_both_keys() {
+        let root = temp_root();
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let first_root = root.clone();
+        let first = std::thread::spawn(move || {
+            crate::storage::set_test_root(first_root);
+            crate::storage::after_read(move |_| {
+                read_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                true
+            });
+            tauri::async_runtime::block_on(crate::lyrics::set_lyrics_offset(
+                "BV1GF4X6MEb1".into(),
+                1,
+                100,
+            ))
+        });
+        read_rx.recv().unwrap();
+        let (second, attempted, done) = concurrent_writer(root.clone(), || {
+            tauri::async_runtime::block_on(crate::lyrics::set_lyrics_offset(
+                "BV1rW4y1Q7o7".into(),
+                2,
+                200,
+            ))
+        });
+        attempted.recv().unwrap();
+        let blocked = wait_for_blocked_writer(&done);
+        release_tx.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        let offsets: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("lyrics-offsets.json")).unwrap()).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(offsets["offsets"]["BV1GF4X6MEb1:1"], 100);
+        assert_eq!(offsets["offsets"]["BV1rW4y1Q7o7:2"], 200);
+        assert!(
+            blocked,
+            "second offset writer completed while first held storage"
+        );
+    }
+
+    #[test]
+    fn concurrent_import_then_record_play_preserves_import_and_new_record() {
+        let root = temp_root();
+        fs::write(root.join(PLAY_HISTORY_FILE), br#"{"version":1,"items":[]}"#).unwrap();
+        let history = imported_history();
+        let zip = backup(&[
+            (FAVORITES_FILE, br#"{"version":1,"items":[]}"#),
+            (PLAY_HISTORY_FILE, &history),
+        ]);
+        let (written_tx, written_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let first_root = root.clone();
+        let first = std::thread::spawn(move || {
+            let mut writes = 0;
+            import_data_at(&first_root, zip, |_guard, path, bytes| {
+                fs::write(path, bytes)?;
+                writes += 1;
+                if writes == 1 {
+                    written_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                }
+                Ok(())
+            })
+        });
+        written_rx.recv().unwrap();
+        let (second, attempted, done) = concurrent_writer(root.clone(), || {
+            super::super::history::record_play(new_play())
+        });
+        attempted.recv().unwrap();
+        let blocked = wait_for_blocked_writer(&done);
+        release_tx.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        let history: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(PLAY_HISTORY_FILE)).unwrap()).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(history["items"].as_array().unwrap().len(), 2);
+        assert_eq!(history["items"][0]["bvid"], "BV1rW4y1Q7o7");
+        assert_eq!(history["items"][1]["title"], "imported");
+        assert!(blocked, "record_play completed before import finished");
+    }
+
+    #[test]
+    fn concurrent_failed_import_rolls_back_before_record_play() {
+        let root = temp_root();
+        fs::write(root.join(PLAY_HISTORY_FILE), br#"{"version":1,"items":[]}"#).unwrap();
+        let history = imported_history();
+        let zip = backup(&[
+            (PLAY_HISTORY_FILE, &history),
+            (FAVORITES_FILE, br#"{"version":1,"items":[]}"#),
+        ]);
+        let (written_tx, written_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let first_root = root.clone();
+        let first = std::thread::spawn(move || {
+            let mut writes = 0;
+            import_data_at(&first_root, zip, |_guard, path, bytes| {
+                fs::write(path, bytes)?;
+                writes += 1;
+                if writes == 1 {
+                    written_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                } else {
+                    return Err(Error::other("injected concurrent import failure"));
+                }
+                Ok(())
+            })
+        });
+        written_rx.recv().unwrap();
+        let (second, attempted, done) = concurrent_writer(root.clone(), || {
+            super::super::history::record_play(new_play())
+        });
+        attempted.recv().unwrap();
+        let blocked = wait_for_blocked_writer(&done);
+        release_tx.send(()).unwrap();
+        assert!(first.join().unwrap().unwrap_err().contains("已回滚"));
+        second.join().unwrap().unwrap();
+        let history: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(PLAY_HISTORY_FILE)).unwrap()).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(history["items"].as_array().unwrap().len(), 1);
+        assert_eq!(history["items"][0]["bvid"], "BV1rW4y1Q7o7");
+        assert!(blocked, "record_play completed before rollback finished");
+    }
+
+    #[test]
+    fn concurrent_export_snapshot_precedes_purge_as_one_unit() {
+        let root = temp_root();
+        let track = serde_json::json!({"bvid":"BV1GF4X6MEb1","title":"old","uploader":"u",
+            "thumbnailUrl":"","durationSeconds":1,"addedAt":"1"});
+        fs::write(
+            root.join(FAVORITES_FILE),
+            serde_json::to_vec(&serde_json::json!({"version":1,"items":[track.clone()]})).unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join(PLAYLISTS_FILE), serde_json::to_vec(
+            &serde_json::json!({"version":1,"playlists":[{"id":"p","name":"p","createdAt":"1","items":[track]}]})).unwrap()).unwrap();
+        fs::write(root.join(UNAVAILABLE_TRACKS_FILE), serde_json::to_vec(
+            &serde_json::json!({"version":1,"items":[{"bvid":"BV1GF4X6MEb1","reason":"bad","markedAt":1}]})).unwrap()).unwrap();
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let first_root = root.clone();
+        let first = std::thread::spawn(move || {
+            crate::storage::after_read(move |path| {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                if name != FAVORITES_FILE && name != PLAYLISTS_FILE {
+                    return false;
+                }
+                read_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                true
+            });
+            export_data_at(&first_root, Cursor::new(Vec::new()))
+        });
+        read_rx.recv().unwrap();
+        let (second, attempted, done) = concurrent_writer(root.clone(), || {
+            super::super::unavailable::purge_unavailable_tracks().map(|_| ())
+        });
+        attempted.recv().unwrap();
+        let blocked = wait_for_blocked_writer(&done);
+        release_tx.send(()).unwrap();
+        let zip = first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(zip.into_inner())).unwrap();
+        let mut favorites = String::new();
+        archive
+            .by_name(FAVORITES_FILE)
+            .unwrap()
+            .read_to_string(&mut favorites)
+            .unwrap();
+        let mut playlists = String::new();
+        archive
+            .by_name(PLAYLISTS_FILE)
+            .unwrap()
+            .read_to_string(&mut playlists)
+            .unwrap();
+        let favorites: serde_json::Value = serde_json::from_str(&favorites).unwrap();
+        let playlists: serde_json::Value = serde_json::from_str(&playlists).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(favorites["items"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            playlists["playlists"][0]["items"].as_array().unwrap().len(),
+            1
+        );
+        assert!(
+            blocked,
+            "purge completed while the export snapshot was being read"
+        );
+    }
+    fn minimal_backup_json(name: &str) -> serde_json::Value {
+        match name {
+            FAVORITES_FILE
+            | SEARCH_HISTORY_FILE
+            | PLAY_HISTORY_FILE
+            | UNAVAILABLE_TRACKS_FILE
+            | "loudness.json" => serde_json::json!({"version":1,"items":[]}),
+            PLAYLISTS_FILE => serde_json::json!({"version":1,"playlists":[]}),
+            PLAYBACK_STATE_FILE => serde_json::json!({"version":1,"queue":[],
+                "currentIndex":0,"positionSeconds":0.0,"page":null,"cid":null,"savedAt":0}),
+            DISABLED_PAGES_FILE => serde_json::json!({"version":1,"videos":{}}),
+            SHORTCUTS_FILE => serde_json::json!({"version":1,"bindings":{}}),
+            "lyrics-offsets.json" => serde_json::json!({"version":1,"offsets":{}}),
+            "lyrics-bindings.json" => serde_json::json!({"version":1,"bindings":{}}),
+            "video-pages-cache.json" => serde_json::json!({"version":1,"entries":{}}),
+            "external-matches.json" => serde_json::json!({"version":1,"records":[]}),
+            "track-offsets.json" => serde_json::json!({"version":1,"offsets":{}}),
+            _ => panic!("add a valid minimal fixture for {name}"),
+        }
+    }
+
+    fn disk_snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                assert!(
+                    path.is_file(),
+                    "unexpected disk mutation: {}",
+                    path.display()
+                );
+                (
+                    path.file_name().unwrap().to_str().unwrap().to_owned(),
+                    fs::read(path).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn assert_invalid_import_unchanged(name: &str, bytes: &[u8]) {
+        let root = temp_root();
+        fs::write(root.join("keep.json"), b"keep").unwrap();
+        let before = disk_snapshot(&root);
+        let good_name = if name == FAVORITES_FILE {
+            PLAYLISTS_FILE
+        } else {
+            FAVORITES_FILE
+        };
+        let good = serde_json::to_vec(&minimal_backup_json(good_name)).unwrap();
+        let zip = backup(&[(good_name, &good), (name, bytes)]);
+        let mut writes = 0;
+        let error = import_data_at(&root, zip, |guard, path, bytes| {
+            writes += 1;
+            crate::storage::write_bytes_atomic(guard, path, bytes)
+        })
+        .unwrap_err();
+        assert_eq!(writes, 0, "{name}");
+        assert_eq!(disk_snapshot(&root), before, "{name}");
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(error, format!("备份条目 {name} 的数据结构或版本无效。"));
+    }
+
+    #[test]
+    fn import_rejects_wrong_structure_for_every_whitelisted_json_without_writing() {
+        for &name in BACKUP_JSON_FILES {
+            assert_invalid_import_unchanged(name, b"{}");
+        }
+    }
+
+    #[test]
+    fn import_rejects_unknown_versions_for_every_whitelisted_json_without_writing() {
+        for &name in BACKUP_JSON_FILES {
+            let mut value = minimal_backup_json(name);
+            value["version"] = serde_json::json!(999);
+            assert_invalid_import_unchanged(name, &serde_json::to_vec(&value).unwrap());
+        }
+    }
+
+    #[test]
+    fn import_preserves_original_bytes_for_every_complete_json_and_background() {
+        let root = temp_root();
+        let files: Vec<_> = BACKUP_JSON_FILES
+            .iter()
+            .map(|&name| {
+                let mut value = minimal_backup_json(name);
+                value["unknown_preserved_field"] = serde_json::json!("kept");
+                let bytes = format!(
+                    " 
+{}
+
+",
+                    serde_json::to_string_pretty(&value).unwrap()
+                )
+                .into_bytes();
+                (name, bytes)
+            })
+            .collect();
+        let mut entries: Vec<_> = files
+            .iter()
+            .map(|(name, bytes)| (*name, bytes.as_slice()))
+            .collect();
+        entries.push(("background.png", b"not decoded in this batch"));
+        let zip = backup(&entries);
+        assert_eq!(
+            import_data_at(&root, zip, crate::storage::write_bytes_atomic).unwrap(),
+            (BACKUP_JSON_FILES.len() + 1, 0)
+        );
+        for (name, bytes) in files {
+            assert_eq!(fs::read(root.join(name)).unwrap(), bytes, "{name}");
+        }
+        assert_eq!(
+            fs::read(root.join("background.png")).unwrap(),
+            b"not decoded in this batch"
+        );
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            BACKUP_JSON_FILES.len() + 1
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn collection_v2_zip_preflight_roundtrip_and_v1_backup_are_atomic() {
+        use super::super::entries::{tests::collection, LibraryEntry};
+        let root = temp_root();
+        let old = br#"{"version":1,"items":[]}"#;
+        fs::write(root.join(FAVORITES_FILE), old).unwrap();
+        let entry = LibraryEntry::Collection {
+            entry_id: "saved-reference".to_owned(),
+            collection: collection(),
+        };
+        let bytes = serde_json::to_vec(&serde_json::json!({"version":2,"items":[entry]})).unwrap();
+        let zip = backup(&[(FAVORITES_FILE, &bytes)]);
+        import_data_at(&root, zip, crate::storage::write_bytes_atomic).unwrap();
+        assert_eq!(fs::read(root.join(FAVORITES_FILE)).unwrap(), bytes);
+        assert_eq!(fs::read(root.join("favorites.v1.bak.json")).unwrap(), old);
+        let exported = export_snapshot(&crate::storage::lock_storage().unwrap(), &root).unwrap();
+        assert!(!exported
+            .iter()
+            .any(|(name, _)| name.ends_with(".v1.bak.json")));
+        let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        invalid["items"][0]["snapshot"]["items"] = serde_json::json!([]);
+        let invalid = serde_json::to_vec(&invalid).unwrap();
+        let before = disk_snapshot(&root);
+        assert!(import_data_at(
+            &root,
+            backup(&[(FAVORITES_FILE, &invalid)]),
+            crate::storage::write_bytes_atomic
+        )
+        .is_err());
+        assert_eq!(disk_snapshot(&root), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn collection_v2_import_rolls_back_files_and_failed_backup_writes_nothing() {
+        use super::super::entries::{tests::collection, LibraryEntry};
+        let root = temp_root();
+        let old = br#"{"version":1,"items":[]}"#;
+        fs::write(root.join(FAVORITES_FILE), old).unwrap();
+        fs::write(
+            root.join(PLAYLISTS_FILE),
+            br#"{"version":1,"playlists":[]}"#,
+        )
+        .unwrap();
+        let entry = LibraryEntry::Collection {
+            entry_id: "saved-reference".to_owned(),
+            collection: collection(),
+        };
+        let bytes = serde_json::to_vec(&serde_json::json!({"version":2,"items":[entry]})).unwrap();
+        let zip = backup(&[
+            (FAVORITES_FILE, &bytes),
+            (PLAYLISTS_FILE, br#"{"version":1,"playlists":[]}"#),
+        ]);
+        let result = import_data_at(&root, zip, |guard, path, bytes| {
+            if path.ends_with(PLAYLISTS_FILE) {
+                return Err(std::io::Error::other("injected write failure"));
+            }
+            crate::storage::write_bytes_atomic(guard, path, bytes)
+        });
+        assert!(result.unwrap_err().contains("已回滚"));
+        assert_eq!(fs::read(root.join(FAVORITES_FILE)).unwrap(), old);
+        assert_eq!(fs::read(root.join("favorites.v1.bak.json")).unwrap(), old);
+        fs::remove_file(root.join("favorites.v1.bak.json")).unwrap();
+        fs::create_dir(root.join("favorites.v1.bak.json")).unwrap();
+        assert!(import_data_at(
+            &root,
+            backup(&[(FAVORITES_FILE, &bytes)]),
+            crate::storage::write_bytes_atomic
+        )
+        .unwrap_err()
+        .contains("自动备份"));
+        assert_eq!(fs::read(root.join(FAVORITES_FILE)).unwrap(), old);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn video_only_v2_import_writes_v1_but_existing_v1_import_keeps_exact_bytes() {
+        let root = temp_root();
+        let video =
+            super::super::entries::LibraryEntry::from(super::super::test_support::track("旧视频"));
+        let favorites =
+            serde_json::to_vec(&serde_json::json!({"version":2,"items":[video]})).unwrap();
+        let playlists = serde_json::to_vec(&serde_json::json!({"version":2,"playlists":[{"id":"p","name":"p","createdAt":"1","items":[video]}]})).unwrap();
+        import_data_at(
+            &root,
+            backup(&[(FAVORITES_FILE, &favorites), (PLAYLISTS_FILE, &playlists)]),
+            crate::storage::write_bytes_atomic,
+        )
+        .unwrap();
+        for name in [FAVORITES_FILE, PLAYLISTS_FILE] {
+            let value: serde_json::Value =
+                serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+            assert_eq!(value["version"], 1);
+        }
+        assert!(!root.join("favorites.v1.bak.json").exists());
+        let v1 = b"{ \"version\" : 1, \"items\" : [] }";
+        import_data_at(
+            &root,
+            backup(&[(FAVORITES_FILE, v1)]),
+            crate::storage::write_bytes_atomic,
+        )
+        .unwrap();
+        assert_eq!(fs::read(root.join(FAVORITES_FILE)).unwrap(), v1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn playback_v2_import_backs_up_v1_and_rolls_back_partial_writes() {
+        let root = temp_root();
+        let v1 = include_bytes!("../../../tests/fixtures/contract/playback-state-some.json");
+        let v2 = include_bytes!("../../../tests/fixtures/contract/playback-state-collection.json");
+        let state = root.join(PLAYBACK_STATE_FILE);
+        fs::write(&state, v1).unwrap();
+        let zip = backup(&[(PLAYBACK_STATE_FILE, v2)]);
+        import_data_at(&root, zip, |_guard, path, bytes| fs::write(path, bytes)).unwrap();
+        assert_eq!(
+            fs::read(root.join("playback-state.v1.bak.json")).unwrap(),
+            v1
+        );
+        let restored: super::super::playback_state::PlaybackState =
+            serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        assert_eq!(restored.version, 2);
+        assert_eq!(
+            restored.queue[0].collection.as_ref().unwrap().member_index,
+            1
+        );
+        fs::write(&state, v1).unwrap();
+        let zip = backup(&[
+            (PLAYBACK_STATE_FILE, v2),
+            (PLAYLISTS_FILE, br#"{"version":1,"playlists":[]}"#),
+        ]);
+        let mut writes = 0;
+        let result = import_data_at(&root, zip, |_guard, path, bytes| {
+            writes += 1;
+            fs::write(path, bytes)?;
+            if writes == 2 {
+                Err(Error::other("fixture partial write"))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.unwrap_err().contains("已回滚"));
+        assert_eq!(fs::read(&state).unwrap(), v1);
+        assert!(!root.join(PLAYLISTS_FILE).exists());
+        let mut invalid: serde_json::Value = serde_json::from_slice(v2).unwrap();
+        invalid["queue"][0]["collection"]["memberIndex"] = 99.into();
+        let invalid = serde_json::to_vec(&invalid).unwrap();
+        assert!(read_import_files(backup(&[(PLAYBACK_STATE_FILE, &invalid)])).is_err());
+        assert_eq!(fs::read(&state).unwrap(), v1);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

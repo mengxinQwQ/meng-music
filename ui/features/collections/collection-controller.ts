@@ -1,0 +1,64 @@
+import { readApplicationStore } from "../../store/application-store.ts";
+import { playListItem, savePlaybackState, updateQueueUi } from "../playback/playback-core.ts";
+import { installCollectionCallbacks } from "./collection-port.ts";
+import { LOAD_MORE_THRESHOLD_PX } from "../../shared/controller-runtime.ts";
+import type { CollectionEntry } from "../library/library-entry.ts";
+
+function previousListSelector(view: string): string {
+  if (view === "search") return "#search-results";
+  if (view === "home") return "#home-ranking-list";
+  return `#view-${view} .tracklist`;
+}
+function openCollection(): void {
+  const state = readApplicationStore().getState();
+  const prompt = state.collection.prompt;
+  if (!prompt) return;
+  const previousView = state.settings.session.currentView ?? "home";
+  const previousScroll = document.querySelector<HTMLElement>(previousListSelector(previousView))?.scrollTop ?? 0;
+  readApplicationStore().actions.collection.open({ kind: "collection", bvid: prompt.bvid, id: prompt.summary.id }, prompt.summary.title, prompt.summary.total, previousView, previousScroll);
+}
+
+function closeCollection(): void {
+  const state = readApplicationStore().getState().collection;
+  readApplicationStore().actions.collection.close();
+  const list = document.querySelector<HTMLElement>(previousListSelector(state.previousView));
+  list?.scrollTo({ top: state.previousScroll });
+}
+function openLibraryCollection(entry: CollectionEntry, playlistId: string | null): void {
+  const state = readApplicationStore().getState();
+  if (state.collection.active && state.collection.reference?.entryId === entry.entryId && state.collection.reference.playlistId === playlistId) return;
+  const previousView = state.settings.session.currentView ?? "home";
+  const previousScroll = document.querySelector<HTMLElement>(previousListSelector(previousView))?.scrollTop ?? 0;
+  readApplicationStore().actions.collection.open({ kind: "collection", bvid: entry.anchorBvid, id: entry.collectionId }, entry.title, entry.videoCount, previousView, previousScroll, entry, { entryId: entry.entryId, playlistId });
+}
+function favoriteCollection(): void {
+  const snapshot = readApplicationStore().getState().collection.fullSnapshot;
+  if (snapshot) void readApplicationStore().actions.library.toggleCollectionFavorite(snapshot);
+}
+function addCollection(split = false): void {
+  const snapshot = readApplicationStore().getState().collection.fullSnapshot;
+  if (snapshot) readApplicationStore().actions.library.showCollectionChoose(snapshot, split);
+}
+
+function loadMoreCollection(): Promise<void> {
+  return readApplicationStore().actions.collection.loadNextPage((items, version) => {
+    if (readApplicationStore().actions.playbackQueue.appendSearchQueue(items, version, Math.random, "collection")) {
+      savePlaybackState(); updateQueueUi();
+    }
+  });
+}
+
+function playCollectionItem(index: number): void {
+  const state = readApplicationStore().getState().collection;
+  playListItem("collection", state.items, index, { searchVersion: state.requestVersion });
+}
+
+function onCollectionScroll(event: Event): void {
+  const list = event.currentTarget as HTMLElement;
+  if (list.scrollHeight - list.scrollTop - list.clientHeight <= LOAD_MORE_THRESHOLD_PX) void loadMoreCollection();
+}
+const collectionCallbacks = { open: openCollection, close: closeCollection, retry: () => { void readApplicationStore().actions.collection.retry(); },
+  refresh: () => { void readApplicationStore().actions.collection.refresh(); }, favorite: favoriteCollection,
+  add: () => addCollection(), addAll: () => addCollection(true), chooseAnchor: (bvid: string) => readApplicationStore().actions.collection.chooseAnchor(bvid), scroll: onCollectionScroll };
+installCollectionCallbacks(collectionCallbacks);
+export { collectionCallbacks, loadMoreCollection, playCollectionItem, openLibraryCollection };

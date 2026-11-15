@@ -1,0 +1,225 @@
+<script setup lang="ts">
+import type {mainWindowRefs} from "../../platform/main-window-refs.ts";
+import type {draftBindings} from "../../platform/draft-ports.ts";
+import type { ShellProjection } from "../shell-projection.ts";
+import type { ShellStages,SidebarPresentation } from "../shell-stages.ts";
+import type { ImageForegroundPresentation } from "../../features/settings/dynamic-background.ts";
+import { observeFloatingSurface } from "../../features/settings/dynamic-background.ts";
+import type { DynamicBackgroundPresentation } from "../../features/settings/dynamic-background.ts";
+import type { RootModals } from "../root-modals.ts";
+import type { libraryCallbacks, pagesCallbacks } from "../root-modals.ts";
+import TrackColumns from "../../features/tracks/components/TrackColumns.vue";
+import { initializeTrackColumns, trackColumnWidths, trackColumnDrag, trackColumnCallbacks } from "../track-columns.ts";
+import { installTrackColumnInitialization } from "../../features/settings/root-settings.ts";
+import PagesList from "../../features/pages/components/PagesList.vue";
+import LibraryModalBody from "../../features/library/components/LibraryModalBody.vue";
+import SettingsPanel from "../../features/settings/components/SettingsPanel.vue";
+import type {SettingsControls} from "../../features/settings/settings-controls.ts";
+import type {SettingsCallbacks} from "../../features/settings/root-settings.ts";
+import PlaylistActions from "../../features/library/components/PlaylistActions.vue";
+import PlaylistCreateActions from "../../features/library/components/PlaylistCreateActions.vue";
+import SearchTabs from "../../features/search/components/SearchTabs.vue";
+import SearchForm from "../../features/search/components/SearchForm.vue";
+import HomeUpdateNotice from "../../features/home/components/HomeUpdateNotice.vue";
+import PlaybackBar from "../../features/playback/components/PlaybackBar.vue";
+import ImmersivePlayer from "../../features/immersive/components/ImmersivePlayer.vue";
+import PlaybackNotice from "../../features/playback/components/PlaybackNotice.vue";
+import type { PageCallbacks } from "../root-controls.ts";
+import type { ApplicationSnapshot } from "../../store/application-store.ts";
+import type { PlaybackCallbacks, PlaybackControls } from "../../features/playback/root-playback.ts";
+import type { collectionCallbacks } from "../../features/collections/collection-port.ts";
+import ListHost from "../../features/tracks/components/ListHost.vue";
+import CollectionToolbar from "../../features/collections/components/CollectionToolbar.vue";
+import type { RootLists } from "../../features/tracks/root-lists.ts";
+import FloatingBackdrop from "../../features/settings/components/FloatingBackdrop.vue";
+import DynamicBackground from "../../features/settings/components/DynamicBackground.vue";
+import WindowTitlebar from "./WindowTitlebar.vue";
+import ResizeHotspots from "./ResizeHotspots.vue";
+import Sidebar from "./Sidebar.vue";
+import { displayThumbnailUrl } from "../../shared/track-utils.ts";
+const tokensHref = new URL("../../styles/tokens.css", import.meta.url).href;
+installTrackColumnInitialization(initializeTrackColumns);
+
+function onPlaylistFilter(event: Event): void {
+  const target = event.target;
+  if (target instanceof HTMLInputElement) props.pageCallbacks.filterPlaylist(target.value);
+}
+const props = defineProps<{mainWindowRefs:typeof mainWindowRefs;draftBindings:typeof draftBindings;shell:ShellProjection; stages:ShellStages;sidebar:SidebarPresentation;maximized:boolean|null;background:DynamicBackgroundPresentation;foreground?:ImageForegroundPresentation|null; modals:RootModals; libraryCallbacks:typeof libraryCallbacks; pagesCallbacks:typeof pagesCallbacks; settingsControls:SettingsControls;settingsCallbacks:SettingsCallbacks; pageCallbacks: PageCallbacks; lists: RootLists; snapshot: ApplicationSnapshot; callbacks: PlaybackCallbacks; collectionCallbacks:typeof collectionCallbacks; playback: PlaybackControls }>();
+</script>
+<template>
+    <link rel="stylesheet" :href="tokensHref" />
+    <DynamicBackground :model="background" />
+    <div class="window-background-overlay" aria-hidden="true"></div>
+    <WindowTitlebar :data-image-region-scheme="snapshot.playbackDisplay.presentation.immersiveOpen ? undefined : foreground?.regions.titlebar" :maximized="maximized" :status="snapshot.playbackMessages.status" :error="snapshot.playbackMessages.notice.kind === 'error' && snapshot.playbackMessages.notice.visible" />
+    <ResizeHotspots />
+    <div class="app-shell" :class="{'immersive-open':snapshot.playbackDisplay.presentation.immersiveOpen}">
+      <Sidebar :data-image-region-scheme="foreground?.regions.sidebar" :model="sidebar" :current-view="shell.currentView" :playlists="snapshot.library.playlists" :selected-playlist-id="snapshot.library.selectedPlaylistId" :playlist-detail="snapshot.library.view.playlistDetail" :on-playlist="pageCallbacks.playlist" />
+
+
+
+      <main :data-image-region-scheme="foreground?.regions.content" class="main-panel panel" aria-labelledby="queue-heading">
+
+        <section id="view-search" class="view" :class="{'is-active':shell.currentView === 'search'}" :hidden="shell.currentView !== 'search'">
+          <div class="search-stage">
+            <section class="search-command-panel" aria-label="搜索控制">
+              <div class="search-command-head">
+                <div class="search-command-copy">
+                  <h1>搜索音乐</h1>
+                  <p>输入关键词查找 B站音乐区内容，粘贴 BV 号可直接进入播放链路。</p>
+                </div>
+              </div>
+
+              <SearchForm :draft-bindings="draftBindings" :disabled="snapshot.search.view.buttonDisabled" :callbacks="pageCallbacks" />
+            </section>
+
+
+            
+            <section hidden aria-hidden="true" class="home-ranking-panel" aria-label="热门曲目">
+              <div class="home-ranking-bar">
+                <span id="home-list-label">热门曲目</span>
+                <button id="refresh-ranking-button" :ref="element => mainWindowRefs.refreshRankingButton(element as HTMLButtonElement|null)" :title="shell.homeRefreshTitle" :disabled="shell.homeRefreshDisabled" class="secondary-button home-refresh-button" type="button">刷新</button>
+              </div>
+              <p id="home-ranking-status" class="home-status-live" role="status" aria-live="polite">{{ shell.homeStatus }}</p>
+              <p id="home-ranking-error" :ref="element => mainWindowRefs.homeRankingError(element as HTMLParagraphElement|null)" class="home-error" role="status" aria-live="polite">{{ shell.homeError }}</p>
+              <div class="track-surface">
+              <TrackColumns list="home-ranking-list" :widths="trackColumnWidths" :drag="trackColumnDrag" :callbacks="trackColumnCallbacks" />
+              <ListHost id="home-ranking-list" :on-host="mainWindowRefs.homeRankingList" class="tracklist ranking-list" aria-label="热门曲目" :model="lists.home" />
+              </div>
+            </section>            <section class="search-results-panel" aria-label="搜索结果">
+              <SearchTabs :tids="snapshot.search.tids" :sort="snapshot.search.sortMode" :source="snapshot.search.source" :callbacks="pageCallbacks" />
+
+              <header class="list-head search-results-head">
+                <div>
+                  <h1 id="queue-heading">搜索结果</h1>
+                  <p id="search-status" class="search-status" role="status">{{ shell.searchStatus }}</p>
+                </div>
+                <span id="queue-count" class="queue-count">{{ shell.queueCount }}</span>
+              </header>
+
+              <div class="track-surface">
+              <TrackColumns list="search-results" :widths="trackColumnWidths" :drag="trackColumnDrag" :callbacks="trackColumnCallbacks" />
+              <ListHost id="search-results" :on-host="mainWindowRefs.searchResults" class="tracklist" aria-label="搜索结果和播放队列" :model="lists.search" />
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section id="view-favorites" class="view library-view" :class="{'is-active':shell.currentView === 'favorites'}" :hidden="shell.currentView !== 'favorites'">
+          <header class="list-head">
+            <div>
+              <h1>我的收藏</h1>
+              <p id="favorites-status" class="search-status" role="status" :hidden="!snapshot.library.loadError">{{ shell.favoritesStatus }}</p>
+            </div>
+            <span id="favorites-count" class="queue-count">{{ shell.favoritesCount }}</span>
+          </header>
+          <div class="track-surface">
+          <TrackColumns list="favorites-list" :widths="trackColumnWidths" :drag="trackColumnDrag" :callbacks="trackColumnCallbacks" />
+              <ListHost id="favorites-list" :on-host="mainWindowRefs.favoritesList" class="tracklist library-list" aria-label="我的收藏" :model="lists.favorites" />
+          </div>
+        </section>
+
+        <section id="view-playlists" class="view library-view" :class="{'is-active':shell.currentView === 'playlists'}" :hidden="shell.currentView !== 'playlists'">
+          <header class="list-head library-head" :hidden="snapshot.library.view.playlistDetail">
+            <div>
+              <h1>我的歌单</h1>
+              <p id="playlists-status" class="search-status" role="status">{{ shell.playlistsStatus }}</p>
+            </div>
+            <PlaylistCreateActions :callbacks="pageCallbacks" />
+          </header>
+          <div class="playlist-layout">
+            <div class="playlist-directory-surface" :hidden="snapshot.library.view.playlistDetail">
+            <ListHost id="playlists-list" :on-host="mainWindowRefs.playlistsList" class="playlist-list" aria-label="歌单列表" :model="lists.directories" />
+            </div>
+            <section class="playlist-detail" aria-label="歌单内容" :hidden="!snapshot.library.view.playlistDetail">
+              <header class="playlist-detail-head">
+                <div v-if="shell.playlistCover" class="playlist-art-single"><img :src="shell.playlistCover!" alt="" draggable="false" /></div>
+                <div v-else class="playlist-art-grid" aria-hidden="true"><span v-for="index in 4" :key="index"><img v-if="lists.playlist.rows[index - 1]?.video.thumbnailUrl" :src="displayThumbnailUrl(lists.playlist.rows[index - 1]!.video.thumbnailUrl)" alt="" loading="lazy" referrerpolicy="no-referrer" draggable="false" /></span></div>
+                <div>
+                  <h2 id="playlist-title">{{ shell.playlistTitle }}</h2>
+                  <p id="playlist-meta">{{ shell.playlistMeta }}</p>
+                </div>
+                <PlaylistActions :visible="snapshot.library.playlists.length > 0" :has-cover="Boolean(shell.playlistCover)" :callbacks="pageCallbacks" />
+                <div id="playlist-filter-row" class="playlist-filter-row" :hidden="!snapshot.library.view.playlistDetail">
+                  <input id="playlist-filter-input" type="search" maxlength="60" placeholder="搜索歌单内歌曲" :value="snapshot.library.view.playlistFilter" @input="pageCallbacks.filterPlaylist(($event.target as HTMLInputElement).value)" />
+                </div>
+              </header>
+              <div class="track-surface">
+              <TrackColumns list="playlist-tracks" :widths="trackColumnWidths" :drag="trackColumnDrag" :callbacks="trackColumnCallbacks" />
+              <ListHost id="playlist-tracks" :on-host="mainWindowRefs.playlistTracks" class="tracklist library-list" aria-label="歌单歌曲" :model="lists.playlist" />
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section v-if="snapshot.collection.active" id="view-collection" class="view library-view is-active" :hidden="shell.currentView !== 'collection'">
+          <header class="list-head">
+            <div>
+              <button type="button" class="secondary-button" @click="collectionCallbacks.close">返回</button>
+              <h1>{{ snapshot.collection.title }}</h1>
+              <p class="search-status" role="status">{{ snapshot.collection.error || (snapshot.collection.loading ? '正在加载…' : snapshot.collection.hasMore ? `已加载 ${snapshot.collection.items.length} 个视频` : '没有更多了') }}</p>
+            </div>
+            <span class="queue-count">{{ snapshot.collection.total }} 个视频</span>
+          </header>
+          <CollectionToolbar :state="snapshot.collection" :favorited="snapshot.library.favorites.some(entry => entry.kind === 'collection' && entry.collectionId === snapshot.collection.fullSnapshot?.collectionId)" :callbacks="collectionCallbacks" />
+          <button v-if="snapshot.collection.error" type="button" class="secondary-button" @click="collectionCallbacks.retry">重试</button>
+          <div class="track-surface">
+          <TrackColumns list="collection-results" :widths="trackColumnWidths" :drag="trackColumnDrag" :callbacks="trackColumnCallbacks" />
+              <ListHost id="collection-results" class="tracklist library-list" aria-label="合集视频列表" :model="lists.collection" @scroll="collectionCallbacks.scroll" />
+          </div>
+        </section>
+
+        <section id="view-placeholder" class="view placeholder-view" :hidden="['home','search','favorites','playlists','collection'].includes(shell.currentView)">
+          <div class="empty-state">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm3 5h8v2H8Zm0 4h5v2H8Z" /></svg>
+            <h2 id="placeholder-title">{{ shell.placeholderTitle }}</h2>
+            <p>这一入口先占位，不接真实数据。</p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <ImmersivePlayer :draft-bindings="draftBindings" :lyrics="snapshot.lyricsDisplay" :display="snapshot.playbackDisplay" :controls="playback" :callbacks="callbacks" />
+    <PlaybackNotice :on-geometry="observeFloatingSurface" :surface-style="background.surfaces?.notice" :background="background" :theme="snapshot.settings.theme" :style="background.palettes[background.front] ? { '--cover-color': background.palettes[background.front]?.[0] } : undefined" :messages="snapshot.playbackMessages" :prompt="snapshot.collection.prompt" :on-expand="collectionCallbacks.open" />
+    <PlaybackBar :data-image-region-scheme="foreground?.regions.bar" :main-window-refs="mainWindowRefs" :hidden="shell.resultHidden" :display="snapshot.playbackDisplay" :settings="snapshot.playbackSettings" :queue="snapshot.playbackQueue" :style="background.palettes[background.front] ? { '--cover-color': background.palettes[background.front]?.[0] } : undefined" :controls="playback" :callbacks="callbacks" :status="snapshot.playbackMessages.status" />
+
+
+    <div :style="background.palettes[background.front] ? { '--cover-color': background.palettes[background.front]?.[0] } : undefined" id="settings-modal" class="settings-mask" :class="{'is-open':stages.settings.open}" :aria-hidden="!stages.settings.open" :hidden="stages.settings.hidden">
+      <SettingsPanel :surface-visible="!stages.settings.hidden" :on-geometry="observeFloatingSurface" :style="background.surfaces?.settings" :background="background" :draft-bindings="draftBindings" :appearance-status="shell.appearanceStatus" :purge-busy="shell.purgeBusy" :state="snapshot.settings" :model="settingsControls" :callbacks="settingsCallbacks" :normalization="snapshot.playbackSettings.normalizationEnabled" :normalization-version="snapshot.playbackSettings.view.enabledVersion" :playlists="snapshot.library.playlists" />
+    </div>
+
+    <div :style="background.palettes[background.front] ? { '--cover-color': background.palettes[background.front]?.[0] } : undefined" id="library-modal" :ref="element => mainWindowRefs.libraryModal(element as HTMLDivElement|null)" class="settings-mask" :class="{'is-open':stages.library.open}" :aria-hidden="!stages.library.open" :hidden="stages.library.hidden">
+      <div class="settings-panel panel library-modal-panel" :style="background.surfaces?.library" role="dialog" aria-modal="true" aria-labelledby="library-modal-title">
+        <FloatingBackdrop v-if="!stages.library.hidden && (snapshot.settings.theme === 'image' || snapshot.settings.theme === 'dynamic')" :model="background" :on-geometry="observeFloatingSurface" />
+        <header class="settings-header">
+          <div>
+            <h2 id="library-modal-title">{{ shell.libraryTitle }}</h2>
+            <p id="library-modal-subtitle" :hidden="!shell.librarySubtitle">{{ shell.librarySubtitle }}</p>
+            <p v-if="modals.library?.kind === 'choose' && modals.library.data.track" class="modal-sub">加入单视频「{{ modals.library.data.track.title }}」</p>
+          </div>
+          <button id="close-library-modal-button" :ref="element => mainWindowRefs.closeLibraryModalButton(element as HTMLButtonElement|null)" class="tool-button" type="button" aria-label="关闭">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.4 5 5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4Z" /></svg>
+          </button>
+        </header>
+
+        <div id="library-modal-body" :ref="element => mainWindowRefs.libraryModalBody(element as HTMLDivElement|null)" class="library-modal-body"><LibraryModalBody v-for="model in modals.library ? [modals.library] : []" v-bind="model" :key="model.key" v-bind.prop="libraryCallbacks" /></div>
+        <p id="library-modal-status" class="appearance-status" role="status">{{ shell.libraryStatus }}</p>
+      </div>
+    </div>
+
+    <div :style="background.palettes[background.front] ? { '--cover-color': background.palettes[background.front]?.[0] } : undefined" id="pages-modal" :ref="element => mainWindowRefs.pagesModal(element as HTMLDivElement|null)" class="modal settings-mask" :class="{'is-open':stages.pages.open}" :aria-hidden="!stages.pages.open" :hidden="stages.pages.hidden">
+      <div class="modal-card settings-panel panel pages-modal-card" :style="background.surfaces?.pages" role="dialog" aria-modal="true" aria-labelledby="pages-modal-title" aria-describedby="pages-modal-sub">
+        <FloatingBackdrop v-if="!stages.pages.hidden && (snapshot.settings.theme === 'image' || snapshot.settings.theme === 'dynamic')" :model="background" :on-geometry="observeFloatingSurface" />
+        <div class="pages-modal-heading">
+          <h2 id="pages-modal-title">{{ shell.pagesTitle }}</h2>
+          <button id="pages-modal-restore-all" :ref="element => mainWindowRefs.pagesModalRestoreAll(element as HTMLButtonElement|null)" class="small-button quiet" type="button" :hidden="shell.restoreHidden" :disabled="shell.restoreDisabled">{{ shell.restoreText }}</button>
+        </div>
+        <p id="pages-modal-sub" class="modal-sub">{{ shell.pagesSub }}</p>
+        <p id="pages-modal-status" class="pages-modal-status" role="alert" aria-live="assertive">{{ shell.pagesStatus }}</p>
+        <ul id="pages-modal-list" :ref="element => mainWindowRefs.pagesModalList(element as HTMLUListElement|null)" class="pages-list"><PagesList v-for="model in modals.pages ? [modals.pages] : []" v-bind="model" :key="model.key" v-bind.prop="pagesCallbacks" /></ul>
+        <div class="modal-actions">
+          <button id="pages-modal-close" :ref="element => mainWindowRefs.pagesModalClose(element as HTMLButtonElement|null)" class="small-button" type="button">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    </template>

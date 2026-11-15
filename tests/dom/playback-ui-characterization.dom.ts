@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { responses } from "./tracks-fixture.ts";
+import { playbackFixture, playbackStructure, track } from "./playback-ui-fixture.ts";
+
+const baseline = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "../fixtures/playback-ui-baseline.json"), "utf8"));
+
+test("playback real DOM preserves the complete initial controls structure and external audio identity", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  for (const id of ["result", "playback-notice", "immersive-player"]) assert.deepEqual(playbackStructure(h.node(id)), baseline[id]);
+  const audio = h.audio, listeners = h.listeners.filter(listener => listener.target === audio).map(listener => listener.type);
+  for (let i = 0; i < 40; i++) h.store.actions.playbackMessages.setStatus("状态" + i);
+  assert.equal(h.doc.querySelectorAll("audio").length, 1); assert.equal(h.node("audio"), audio);
+  assert.equal(h.node("app").contains(audio), false);
+  assert.deepEqual(h.listeners.filter(listener => listener.target === audio).map(listener => listener.type), listeners);
+});
+
+test("playback real DOM progress and drag preview are synchronous and remain shared with the hidden immersive page", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  h.media.currentTime = 25; h.dispatch(h.audio, "timeupdate");
+  const bar = h.node<HTMLInputElement>("progress-slider"), immersive = h.node<HTMLInputElement>("immersive-progress-slider");
+  assert.equal(bar.value, "25"); assert.equal(immersive.value, "25"); assert.equal(bar.max, "100"); assert.equal(bar.style.getPropertyValue("--progress"), "25%");
+  assert.equal(h.node("current-time").textContent, "0:25"); assert.equal(h.node("immersive-current-time").textContent, "0:25");
+  h.dispatch(bar, "pointerdown"); bar.value = "60"; h.dispatch(bar, "input");
+  assert.equal(immersive.value, "60"); assert.equal(h.audio.currentTime, 25);
+  h.media.currentTime = 30; h.dispatch(h.audio, "timeupdate"); assert.equal(bar.value, "60");
+  h.dispatch(bar, "change"); assert.equal(h.audio.currentTime, 60);
+  h.media.duration = 3601; h.media.currentTime = 3601; h.dispatch(h.audio, "durationchange");
+  assert.equal(h.node("duration").textContent, "1:00:01"); assert.equal(h.node("immersive-duration").textContent, "1:00:01");
+});
+
+test("playback real DOM playing state follows audio observations without recreating controls", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  const button = h.node("play-pause-button");
+  h.media.paused = false; h.dispatch(h.audio, "play"); assert.equal(button.dataset.playing, "true"); assert.equal(button.getAttribute("aria-label"), "暂停");
+  assert.equal(h.node("immersive-play-pause-button").getAttribute("aria-label"), "暂停");
+  h.media.paused = true; h.dispatch(h.audio, "pause"); assert.equal(button.dataset.playing, "false"); assert.equal(button.getAttribute("aria-label"), "播放");
+  assert.equal(h.node("play-pause-button"), button);
+});
+
+test("playback player menu closes on outside pointerdown and reopens on the next toggle", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  const toggle = h.node<HTMLButtonElement>("add-playlist-current-button");
+  toggle.click();
+  await h.microtasks();
+  assert.ok(h.doc.querySelector(".player-menu-list"), "菜单打开后应渲染在播放栏里");
+  h.doc.querySelector("#title")!.dispatchEvent(new h.window.MouseEvent("pointerdown", { bubbles: true }));
+  await h.microtasks();
+  assert.equal(h.doc.querySelector(".player-menu-list"), null, "点菜单外应立即收起");
+  // 收起后按钮必须能再次打开（否则会表现为「点了没反应」）。
+  toggle.click();
+  await h.microtasks();
+  assert.ok(h.doc.querySelector(".player-menu-list"), "再次点击应重新打开菜单");
+});
+
+test("playback desktop lyrics and lock buttons toggle their pressed state", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  const lyrics = h.node<HTMLButtonElement>("desktop-lyrics-button");
+  const lock = h.node<HTMLButtonElement>("lyrics-lock-button");
+  assert.equal(lyrics.getAttribute("aria-pressed"), "false");
+  lyrics.click();
+  await h.microtasks();
+  assert.equal(lyrics.getAttribute("aria-pressed"), "true");
+  lyrics.click();
+  await h.microtasks();
+  assert.equal(lyrics.getAttribute("aria-pressed"), "false");
+  lock.click();
+  await h.microtasks();
+  assert.equal(lock.getAttribute("aria-pressed"), "true");
+});
+test("playback real DOM notice priority positioning and timer retain synchronous publication", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  h.node("play-pause-button").getBoundingClientRect = () => ({ left: 180, width: 40 } as DOMRect);
+  const texts: string[] = []; h.window.addEventListener("bilibili-music-notice-change", () => texts.push(h.node("playback-notice").textContent ?? ""));
+  h.store.actions.playbackMessages.setStatus("状态输出"); assert.equal(h.node("status").textContent, "状态输出");
+  h.notice.showPlaybackNotice("失败提示");
+  assert.equal(h.node("playback-notice").style.getPropertyValue("--playback-notice-x"), "200px"); assert.equal(h.node("playback-notice").dataset.kind, "error");
+  assert.equal(h.node("playback-notice").classList.contains("is-visible"), true); assert.deepEqual(texts, ["失败提示"]);
+  h.notice.showPlaybackNotice("低优先级", { kind: "info" }); assert.deepEqual(texts, ["失败提示"]);
+  await h.advance(3199); assert.equal(h.node("playback-notice").textContent, "失败提示");
+  await h.advance(1); assert.equal(h.node("playback-notice").textContent, ""); assert.equal(h.node("playback-notice").classList.contains("is-visible"), false);
+  assert.deepEqual(texts, ["失败提示", ""]);
+});
+
+test("playback real DOM volume and normalization keep user range independent of the 250ms media ramp", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  const volume = h.node<HTMLInputElement>("volume-slider"), normalization = h.node<HTMLInputElement>("loudness-normalization-toggle");
+  volume.value = "0.6"; h.dispatch(volume, "input"); assert.equal(h.audio.volume, 0.6); assert.equal(volume.style.getPropertyValue("--progress"), "60%");
+  normalization.checked = true; h.dispatch(normalization, "change"); h.appearance.setNormalizationGain(0.5);
+  h.raf(0); h.raf(125); assert.ok(Math.abs(h.audio.volume - 0.45) < 0.000001);
+  h.raf(250); assert.ok(Math.abs(h.audio.volume - 0.3) < 0.000001); assert.equal(volume.value, "0.6"); assert.equal(normalization.checked, true);
+});
+
+test("playback real DOM immersive phases preserve hidden projection transition and return focus", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  const immersive = h.node("immersive-player");
+  h.window.dispatchEvent(new h.window.CustomEvent("bilibili-music-trackchange", { detail: { ...track(1), hasCurrent: true, thumbnailUrl: "cover.png" } }));
+  assert.equal(immersive.hidden, true); assert.equal(h.node("immersive-title").textContent, "曲目1"); assert.equal(h.node("immersive-cover").getAttribute("src"), "cover.png");
+  h.dispatch(h.node("open-immersive-button"), "click"); assert.equal(immersive.hidden, false); assert.equal(immersive.classList.contains("is-open"), false); assert.equal(immersive.getAttribute("aria-hidden"), "true");
+  h.raf(); assert.equal(immersive.classList.contains("is-open"), true); assert.equal(immersive.getAttribute("aria-hidden"), "false");
+  h.node("close-immersive-button").focus(); h.dispatch(h.node("close-immersive-button"), "click");
+  assert.equal(h.doc.activeElement, h.node("open-immersive-button")); assert.equal(immersive.hidden, false); assert.equal(immersive.classList.contains("is-open"), false); assert.equal(immersive.getAttribute("aria-hidden"), "true");
+  h.dispatch(immersive, "transitionend"); assert.equal(immersive.hidden, true);
+});
+
+test("lyrics real DOM preserves placeholder highlight geometry and the hidden-to-open first-highlight phase", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  h.reply(async command => command === "resolve_lyrics" ? { status: "auto", lyrics: { hasLyric: true, lrc: "[00:00]第一行\n[00:10]第二行\n[00:20]第三行" }, songName: "测试曲", offsetMs: 0 } : null);
+  h.media.currentTime = 12;
+  h.window.dispatchEvent(new h.window.CustomEvent("bili-track-changed", { detail: { bvid: "BV0000000001", cid: 11 } })); await h.microtasks();
+  const lines = h.node("lyrics-lines"); assert.equal(lines.children.length, 3); assert.equal(lines.children[1].classList.contains("is-active"), true);
+  assert.deepEqual(h.scrolls.at(-1), { top: 100, behavior: "smooth" });
+  const count = h.scrolls.length; h.node("immersive-player").hidden = false; h.dispatch(h.audio, "timeupdate"); assert.equal(h.scrolls.length, count);
+  h.media.currentTime = 22; h.dispatch(h.audio, "timeupdate"); assert.equal(lines.children[2].classList.contains("is-active"), true); assert.deepEqual(h.scrolls.at(-1), { top: 80, behavior: "smooth" });
+  h.dispatch(h.node("lyrics-mode-toggle"), "click"); assert.equal(lines.classList.contains("mode-full"), true); assert.equal(lines.querySelectorAll(".is-active").length, 0);
+});
+
+test("playback real DOM queue modes page group metadata and favorites keep their native controls", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  assert.equal(h.node<HTMLButtonElement>("favorite-current-button").disabled, true);
+  assert.equal(h.node("player-pages-button").hidden, true);
+  h.reply(async (command, args) => command === "resolve_lyrics" ? { status: "none", lyrics: null } : responses([track(1), track(2)])(command));
+  h.core.playListItem("ranking", [track(1), track(2)], 0); await h.microtasks();
+  assert.equal(h.node("queue-position").textContent, "♪1/2"); assert.equal(h.node("player-pages-button").textContent, "P1/2");
+  assert.equal(h.node("player-pages-button").hidden, false); assert.equal(h.node("player-pages-button").parentElement?.hidden, false);
+  assert.equal(h.node<HTMLButtonElement>("favorite-current-button").disabled, false); assert.equal(h.node("favorite-current-button").dataset.favoriteBvid, track(1).bvid);
+  assert.equal(h.node("title").textContent, "一"); assert.equal(h.node("uploader").textContent, "作者");
+  h.dispatch(h.node("loop-mode-button"), "click"); await h.microtasks();
+  const modeItems = [...h.doc.querySelectorAll(".play-mode-menu .track-menu-item")];
+  assert.equal(modeItems.length, 5);
+  h.dispatch(modeItems[0], "click");
+  assert.equal(h.node("loop-mode-button").dataset.loopMode, "single");
+  h.store.actions.playbackQueue.setPlaybackMode("fresh", () => 0.5);
+  assert.equal(h.core.getQueueSnapshot().shuffle, true); assert.equal(h.core.getQueueSnapshot().shuffleMode, "fresh");
+});
+
+test("lyrics real DOM manual draft remains uncontrolled and candidate UI keeps exact messages", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  const input = h.node<HTMLInputElement>("lyrics-manual-input"); input.value = "未提交草稿";
+  for (let i = 0; i < 20; i++) h.store.actions.playbackDisplay.observeProgress({ currentTime: i, duration: 100, paused: true, ended: false, playbackRate: 1 });
+  assert.equal(input.value, "未提交草稿"); assert.equal(h.node("lyrics-placeholder").textContent, "暂无歌词");
+  h.reply(async command => command === "resolve_lyrics" ? { status: "candidates", candidates: [{ song_id: "1", name: "候选", singer: "作者" }], usedKeyword: "测试" } : []);
+  h.window.dispatchEvent(new h.window.CustomEvent("bili-track-changed", { detail: { bvid: "BV0000000001", cid: 11 } })); await h.microtasks();
+  assert.equal(h.node("lyrics-placeholder").textContent, "未自动匹配到歌词"); assert.equal(h.node("lyrics-match-hint").textContent, "“测试”有多个可能结果");
+  assert.equal(h.node("lyrics-candidates").textContent, "候选 - 作者都不是"); assert.equal(h.node("lyrics-match").hidden, false);
+  h.dispatch(h.node("lyrics-candidates").lastElementChild!, "click"); assert.equal(h.node("lyrics-candidates").hidden, true);
+});
+
+
+test("playback real DOM restored selection keeps pending resume status and the later media projection", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  h.reply(async command => command === "get_playback_state" ? { version: 1, queue: [track(1), track(2)], currentIndex: 1, positionSeconds: 12.5, page: 1, cid: 11, savedAt: 1700000000 } : null);
+  await h.core.restorePlaybackState();
+  assert.equal(h.node("title").textContent, "曲目2"); assert.equal(h.node("queue-position").textContent, "♪2/2");
+  assert.equal(h.core.getSessionSnapshot().pendingResume?.positionSeconds, 12.5);
+  assert.equal(h.node("status").textContent, "已恢复上次播放，点击播放继续。");
+  assert.equal(h.node<HTMLInputElement>("progress-slider").value, "0"); assert.equal(h.node("duration").textContent, "1:40");
+});
+
+test("playback bar renders exactly one icon for each observed playback state", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  const button = h.node("play-pause-button");
+  assert.equal(button.querySelectorAll("svg").length, 1);
+  assert.equal(button.querySelector("svg")?.classList.contains("icon-play"), true);
+  assert.equal(button.getAttribute("aria-label"), "播放");
+  h.media.paused = false; h.dispatch(h.audio, "play");
+  assert.equal(h.node("play-pause-button"), button);
+  assert.equal(button.querySelectorAll("svg").length, 1);
+  assert.equal(button.querySelector("svg")?.classList.contains("icon-pause"), true);
+  assert.equal(button.getAttribute("aria-label"), "暂停");
+  h.media.paused = true; h.dispatch(h.audio, "pause");
+  assert.equal(button.querySelectorAll("svg").length, 1);
+  assert.equal(button.querySelector("svg")?.classList.contains("icon-play"), true);
+  assert.equal(button.getAttribute("aria-label"), "播放");
+});
+
+test("opened immersive root stays opaque independently of page surfaces in all themes", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  const css = fs.readFileSync(path.join(import.meta.dirname, "../../ui/styles.css"), "utf8").split("/* Independent floating surfaces. */")[1]!;
+  const style = h.doc.createElement("style"); h.doc.head.append(style);
+  h.store.actions.playbackDisplay.showImmersive();
+  h.store.actions.playbackDisplay.setImmersiveOpen(true);
+  for (const theme of ["dark", "light", "image", "dynamic"]) {
+    h.doc.documentElement.dataset.theme = theme;
+    style.textContent = css;
+    const surface = h.window.getComputedStyle(h.doc.documentElement).getPropertyValue("--floating-surface").trim();
+    assert.notEqual(surface, "", theme);
+    // jsdom does not resolve custom properties in background declarations.
+    style.textContent = css.replaceAll("var(--floating-surface)", surface);
+    h.doc.documentElement.style.setProperty("--panel", "transparent");
+    const player = h.node("immersive-player");
+    assert.equal(player.hidden, false, theme);
+    assert.equal(player.classList.contains("is-open"), true, theme);
+    const background = h.window.getComputedStyle(player).backgroundColor;
+    assert.match(background, /^rgb\(\d+, \d+, \d+\)$/, theme + ": " + background);
+  }
+});
+
+import { nextDomEventTurn } from "./event-turn.ts";
+
+test("unchanged lyric visibility still cancels and resets the existing idle timer", async t => {
+  const h = await playbackFixture(); t.after(h.dispose);
+  h.reply(async command => command === "resolve_lyrics" ? { status: "auto", songName: "计时曲目", lyrics: { hasLyric: true, lrc: "[00:00]歌词" } } : null);
+  await nextDomEventTurn();
+  h.window.dispatchEvent(new h.window.CustomEvent("bili-track-changed", { detail: { bvid: "BV0000000001", cid: 11 } })); await h.microtasks();
+  assert.equal([...h.timers.values()].filter(timer => timer.delay === 3000).length, 1);
+  let notifications = 0; h.store.subscribe(() => { notifications++; });
+  const match = h.node("lyrics-match");
+  await nextDomEventTurn(); await h.fire(match, "mouseenter");
+  assert.equal([...h.timers.values()].filter(timer => timer.delay === 3000).length, 0);
+  assert.equal(notifications, 0);
+  await nextDomEventTurn(); await h.fire(match, "mouseleave");
+  const first = [...h.timers].find(([, timer]) => timer.delay === 1500)![0];
+  await nextDomEventTurn(); await h.fire(match, "mouseleave");
+  assert.equal(h.timers.has(first), false);
+  assert.equal([...h.timers.values()].filter(timer => timer.delay === 1500).length, 1);
+  assert.equal(notifications, 0);
+  await h.advance(1499); assert.equal(match.classList.contains("is-idle"), false);
+  await h.advance(1); assert.equal(match.classList.contains("is-idle"), true); assert.equal(notifications, 1);
+  await nextDomEventTurn(); await h.fire(match, "mouseenter");
+  assert.equal(match.classList.contains("is-idle"), false); assert.equal(notifications, 2);
+  await nextDomEventTurn(); await h.fire(match, "mouseenter"); assert.equal(notifications, 2);
+});

@@ -1,0 +1,180 @@
+import {finishPagesTransition} from "../features/pages/pages-view.ts";
+import { installPageCallbacks } from "./root-controls.ts";
+import { installSettingsCallbacks } from "../features/settings/root-settings.ts";
+import { readSearchDraft, writeSearchDraft } from "../platform/draft-ports.ts";
+import { installPlaybackCallbacks } from "../features/playback/root-playback.ts";
+import { takePauseAfterTrack } from "../features/playback/sleep-timer.ts";
+import { DEFAULT_MUSIC_TIDS } from "../features/search/search-state.ts";
+import { invoke } from "../platform/runtime-api.ts";
+import { audio, closeLibraryModalButton, homeRankingError, libraryModal, pagesModal, pagesModalClose, pagesModalRestoreAll, refreshRankingButton, searchResults } from "../platform/main-window-refs.ts";
+import { LOAD_MORE_THRESHOLD_PX } from "../shared/controller-runtime.ts";
+import { clearPlaybackNotice, initPlaybackNotice } from "../features/playback/playback-notice.ts";
+import { initPlaybackDiagnostics } from "../features/playback/playback-diagnostics.ts";
+import { initializeRootLists } from "../features/tracks/track-list-ui.ts";
+import { checkForUpdate, openUpdateDownload, getHomeSnapshot, loadHomeRanking } from "../features/home/home.ts";
+import { keepFocusInPagesModal } from "../features/pages/pages-view.ts";
+import { finishLibraryModalTransition, keepFocusInLibraryModal } from "../features/library/library-view.ts";
+import { choosePlaylistCover, choosePlaylistAndAdd, closeLibraryModal, clearPlaylistCover, createPlaylist, deleteSelectedPlaylist, importExternalPlaylist, importFavoritePlaylist, loadLibrary, mergePlaylist, setPlaylistFilter, rematchExternalPlaylist, detectUnavailablePlaylist, openPurgeUnavailableTracksModal, renameSelectedPlaylist, toggleFavorite } from "../features/library/library-ui.ts";
+import { changeDisabledPages, closePagesModal, getPagesSnapshot, openCurrentPagesModal } from "../features/pages/video-pages.ts";
+import { getSearchSnapshot, loadMoreSearchResults, runSearch, setPendingSearchRestore, setSearchDivision, setSearchSort,
+  setSearchSource, takePendingSearchRestore, updateMusicTabs } from "../features/search/search.ts";
+import { advancePageWithinCurrentBv, analyzeCurrentTrackAtThreshold, clearPendingResume, currentPlayableTrack, currentVideoPage, emitCurrentTrackChanged, getQueueSnapshot, getRequestSnapshot, getSessionSnapshot, handleAudioRecoveryError, initPlaybackAudioIdentity, initPlaybackModes, initPlaybackPersistenceAndCache, initPlaybackRecord, initPlaybackResume, initPlaybackSearch, playNext, restorePlaybackMode, restorePlaybackState, savePlaybackState, updateQueueUi } from "../features/playback/playback-core.ts";
+import { getPlaybackCommands, isLoudnessNormalizationEnabled, restorePlaylistScroll } from "../features/settings/appearance.ts";
+initializeRootLists();
+initPlaybackDiagnostics();
+initPlaybackNotice();
+
+initPlaybackSearch();
+
+searchResults.addEventListener("scroll", () => {
+  const distanceToBottom =
+    searchResults.scrollHeight - searchResults.scrollTop - searchResults.clientHeight;
+  if (distanceToBottom <= LOAD_MORE_THRESHOLD_PX) {
+    loadMoreSearchResults();
+  }
+});
+
+installPlaybackCallbacks({
+  pages: () => openCurrentPagesModal(),
+  skip: () => { if (playNext()) { clearPendingResume(); clearPlaybackNotice(); } },
+  previous: () => { getPlaybackCommands().previous(); }, next: () => { getPlaybackCommands().next(); },
+});
+initPlaybackResume();
+
+audio.addEventListener("ended", (event) => {
+  const belongsToCurrentAudio =
+    getRequestSnapshot().activeAudioVersion === getRequestSnapshot().requestVersion &&
+    getRequestSnapshot().activeAudioUrl === audio.currentSrc &&
+    event.timeStamp >= getRequestSnapshot().audioActivatedAt;
+  if (belongsToCurrentAudio && audio.ended) {
+    if (takePauseAfterTrack()) { audio.pause(); return; }
+    const bvid = currentPlayableTrack()?.bvid;
+    const cid = currentVideoPage()?.cid ?? getSessionSnapshot().currentPages[0]?.cid;
+    const audioUrl = getRequestSnapshot().activeAudioUrl;
+    if (!advancePageWithinCurrentBv({ automatic: true })) {
+      playNext({ automatic: true });
+    }
+    if (bvid && cid && isLoudnessNormalizationEnabled()) {
+      invoke("analyze_track_loudness", { audioUrl, key: `${bvid}:${cid}` }).catch((error) => {
+        console.warn("analyze_track_loudness failed:", error);
+      });
+    }
+  }
+});
+
+initPlaybackPersistenceAndCache();
+
+audio.addEventListener("timeupdate", analyzeCurrentTrackAtThreshold);
+
+initPlaybackRecord();
+
+audio.addEventListener("pause", savePlaybackState);
+initPlaybackAudioIdentity();
+
+audio.addEventListener("error", handleAudioRecoveryError);
+for (const eventName of ["play", "pause", "ended", "error", "stalled", "waiting"]) {
+  audio.addEventListener(eventName, () => {
+    const error = eventName === "error"
+      ? ` code=${audio.error?.code ?? "none"} message=${audio.error?.message ?? ""}`
+      : "";
+    window.recordPlaybackDiag("audio-event", `${eventName}${error}`);
+  });
+}
+document.addEventListener("visibilitychange", () => {
+  window.recordPlaybackDiag("visibilitychange", `hidden=${document.hidden}`);
+});
+window.addEventListener("beforeunload", savePlaybackState);
+window.addEventListener("pagehide", savePlaybackState);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") savePlaybackState(); });
+
+initPlaybackModes();
+
+installPlaybackCallbacks({ favorite: () => { toggleFavorite(); }, addPlaylistImmersive: () => { choosePlaylistAndAdd(); } });
+
+
+
+
+refreshRankingButton?.addEventListener("click", () => {
+  loadHomeRanking({ forceRefresh: true });
+});
+installPageCallbacks({
+  update: () => { void openUpdateDownload(); },
+  createPlaylist, renamePlaylist: renameSelectedPlaylist, deletePlaylist: deleteSelectedPlaylist, importPlaylist: importFavoritePlaylist, importExternalPlaylist, rematchExternal: rematchExternalPlaylist, detectUnavailable: detectUnavailablePlaylist, mergePlaylist, filterPlaylist: setPlaylistFilter, choosePlaylistCover, clearPlaylistCover,
+});
+installPageCallbacks({
+  division: value => {
+    const tids = Number(value) || DEFAULT_MUSIC_TIDS;
+    if (getSearchSnapshot().tids === tids && getSearchSnapshot().results.length > 0) return;
+    setSearchDivision(tids);
+    runSearch({ userKeyword: readSearchDraft().trim(), recordHistory: false });
+  },
+  sort: mode => { setSearchSort(mode); runSearch({ userKeyword: readSearchDraft().trim(), recordHistory: false }); },
+  source: value => { setSearchSource(value); runSearch({ userKeyword: readSearchDraft().trim(), recordHistory: false }); },
+});
+homeRankingError?.addEventListener("click", () => {
+  if (getHomeSnapshot().error) {
+    loadHomeRanking({ forceRefresh: true });
+  }
+});
+closeLibraryModalButton?.addEventListener("click", closeLibraryModal);
+installSettingsCallbacks({purge:openPurgeUnavailableTracksModal});
+// 弹窗只允许通过按钮关闭：误触遮罩不再关闭（手动匹配时尤其容易点到空白处）。
+libraryModal?.addEventListener("transitionend", (event) => {
+  finishLibraryModalTransition(event);
+});
+pagesModalClose?.addEventListener("click", closePagesModal);
+pagesModalRestoreAll?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const context = getPagesSnapshot().modal;
+  if (context) void changeDisabledPages(context.video.bvid, null);
+});
+pagesModal?.addEventListener("click", (event) => {
+  if (event.target === pagesModal) {
+    closePagesModal();
+  }
+});
+pagesModal?.addEventListener("keydown", keepFocusInPagesModal);
+pagesModal?.addEventListener("transitionend", (event) => {
+  if (event.target === pagesModal && !pagesModal.classList.contains("is-open")) {
+    finishPagesTransition();
+  }
+});
+window.addEventListener("keydown", (event) => {
+  keepFocusInLibraryModal(event);
+  if (event.key === "Escape") {
+    if (pagesModal?.classList.contains("is-open")) {
+      closePagesModal();
+    } else if (libraryModal?.classList.contains("is-open")) {
+      closeLibraryModal();
+    }
+  }
+});
+
+window.addEventListener("bilibili-music-viewchange", (event) => {
+  if (event.detail?.view === "home") {
+    loadHomeRanking();
+  }
+  if (["favorites", "playlists"].includes(event.detail?.view)) {
+    // 重新载入后把歌单详情恢复回上次浏览的位置。
+    void loadLibrary().then(() => { if (event.detail?.view === "playlists") restorePlaylistScroll(); });
+  }
+  if (event.detail?.view === "search" && getSearchSnapshot().pendingSearchRestore) {
+    const keyword = takePendingSearchRestore();
+    if (keyword !== null && !getSearchSnapshot().results.length && readSearchDraft().trim() === keyword) {
+      // 自动恢复不算用户搜索，不计入搜索历史。
+      runSearch({ userKeyword: keyword, recordHistory: false, restored: true });
+    }
+  }
+});
+
+void checkForUpdate();
+window.addEventListener("DOMContentLoaded", () => {
+  // 先恢复队列，再恢复播放模式：模式以本地偏好为准，避免被旧的队列快照覆盖。
+  void Promise.resolve(restorePlaybackState()).then(() => restorePlaybackMode());
+}, { once: true });
+loadLibrary();
+updateMusicTabs();
+updateQueueUi();
+emitCurrentTrackChanged();
+
+export {};
