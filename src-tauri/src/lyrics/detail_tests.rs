@@ -245,11 +245,11 @@ async fn video_detail_client_is_independent_cookie_free_and_times_out_at_eight_s
     assert!(!request.headers().contains_key(reqwest::header::COOKIE));
     assert_eq!(
         request.headers()[reqwest::header::USER_AGENT],
-        bilibili_music_core::DESKTOP_USER_AGENT
+        meng_music_core::DESKTOP_USER_AGENT
     );
     assert_eq!(
         request.headers()[reqwest::header::REFERER],
-        bilibili_music_core::BILIBILI_REFERER
+        meng_music_core::BILIBILI_REFERER
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/detail", listener.local_addr().unwrap());

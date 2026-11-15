@@ -364,42 +364,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
-name = "bili-music"
-version = "1.0.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "bilibili-music-core",
- "ebur128",
- "html-escape",
- "image",
- "md5",
- "percent-encoding",
- "reqwest",
- "rfd",
- "serde",
- "serde_json",
- "symphonia",
- "tauri",
- "tauri-build",
- "tauri-plugin-global-shortcut",
- "tokio",
- "tokio-util",
- "uuid",
- "windows",
- "xz2",
- "zip",
-]
-
-[[package]]
-name = "bilibili-music-core"
-version = "1.0.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2480,6 +2444,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "meng-music"
+version = "1.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "ebur128",
+ "html-escape",
+ "image",
+ "md5",
+ "meng-music-core",
+ "percent-encoding",
+ "reqwest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-global-shortcut",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "windows",
+ "xz2",
+ "zip",
+]
+
+[[package]]
+name = "meng-music-core"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

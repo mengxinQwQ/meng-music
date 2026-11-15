@@ -1,4 +1,4 @@
-use bilibili_music_core::resolve_bilibili_audio;
+use meng_music_core::resolve_bilibili_audio;
 use std::env;
 use std::process::ExitCode;
 

@@ -1,5 +1,5 @@
 use crate::guest_playurl::GuestPlayurlClient;
-use bilibili_music_core::{BILIBILI_REFERER, DESKTOP_USER_AGENT};
+use meng_music_core::{BILIBILI_REFERER, DESKTOP_USER_AGENT};
 use reqwest::header::{COOKIE, REFERER, USER_AGENT};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;

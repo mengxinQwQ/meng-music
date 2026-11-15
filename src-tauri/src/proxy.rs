@@ -6,7 +6,7 @@ use axum::http::header::{
     RANGE, REFERER, USER_AGENT,
 };
 use axum::http::{HeaderMap, Method, Request, Response, StatusCode};
-use bilibili_music_core::{BILIBILI_REFERER, DESKTOP_USER_AGENT};
+use meng_music_core::{BILIBILI_REFERER, DESKTOP_USER_AGENT};
 use reqwest::redirect::Policy;
 use std::collections::HashMap;
 use std::io::{self, SeekFrom};
@@ -885,11 +885,11 @@ mod tests {
         assert!(headers.contains("\r\nif-range: \"sample\"\r\n"));
         assert!(headers.contains(&format!(
             "\r\nreferer: {}\r\n",
-            bilibili_music_core::BILIBILI_REFERER
+            meng_music_core::BILIBILI_REFERER
         )));
         assert!(headers.contains(&format!(
             "\r\nuser-agent: {}\r\n",
-            bilibili_music_core::DESKTOP_USER_AGENT.to_ascii_lowercase()
+            meng_music_core::DESKTOP_USER_AGENT.to_ascii_lowercase()
         )));
         assert!(headers.contains("\r\naccept-encoding: identity\r\n"));
         upstream.join().unwrap();

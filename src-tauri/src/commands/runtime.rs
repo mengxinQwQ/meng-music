@@ -1,5 +1,5 @@
 use crate::{AppState, StreamSource};
-use bilibili_music_core::yt_dlp_path;
+use meng_music_core::yt_dlp_path;
 use serde::Serialize;
 use std::process::Command;
 

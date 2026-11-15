@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use bilibili_music_core::{StreamAudioInfo, BILIBILI_REFERER, DESKTOP_USER_AGENT};
+use meng_music_core::{StreamAudioInfo, BILIBILI_REFERER, DESKTOP_USER_AGENT};
 use reqwest::header::{ACCEPT_ENCODING, COOKIE, RANGE, REFERER, SET_COOKIE, USER_AGENT};
 use reqwest::redirect::Policy;
 use serde::Deserialize;
@@ -1627,7 +1627,7 @@ mod tests {
                 assert_eq!(request.url().host_str(), Some("127.0.0.1"));
                 assert_eq!(
                     request.headers()[reqwest::header::REFERER],
-                    bilibili_music_core::BILIBILI_REFERER
+                    meng_music_core::BILIBILI_REFERER
                 );
                 assert_eq!(request.headers()[reqwest::header::COOKIE], "buvid3=fake");
                 requests.lock().unwrap().push(request.url().clone());

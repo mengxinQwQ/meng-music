@@ -262,7 +262,7 @@ pub(crate) fn library_root() -> Result<PathBuf, String> {
                     canonical.join("playlists.json.bak"),
                     base.join("bili-music").join("playlists.json"),
                 ];
-                if let Ok(appdata) = bilibili_music_core::user_data_base() {
+                if let Ok(appdata) = meng_music_core::user_data_base() {
                     candidates.push(appdata.join(APP_DATA_DIR).join("playlists.json"));
                     candidates.push(appdata.join("bili-music").join("playlists.json"));
                 }
@@ -324,7 +324,7 @@ pub(crate) fn library_root() -> Result<PathBuf, String> {
                     canonical.join("favorites.json.bak"),
                     base.join("bili-music").join("favorites.json"),
                 ];
-                if let Ok(appdata) = bilibili_music_core::user_data_base() {
+                if let Ok(appdata) = meng_music_core::user_data_base() {
                     favorite_candidates.push(appdata.join(APP_DATA_DIR).join("favorites.json"));
                     favorite_candidates.push(appdata.join("bili-music").join("favorites.json"));
                 }
@@ -364,7 +364,7 @@ pub(crate) fn library_root() -> Result<PathBuf, String> {
                 return Ok(canonical);
             }
         }
-        Ok(bilibili_music_core::user_data_base()?.join(APP_DATA_DIR))
+        Ok(meng_music_core::user_data_base()?.join(APP_DATA_DIR))
     }
 }
 
@@ -488,7 +488,7 @@ mod tests {
             .unwrap()
             .join(".local-data");
         #[cfg(not(debug_assertions))]
-        let expected = bilibili_music_core::user_data_base()
+        let expected = meng_music_core::user_data_base()
             .unwrap()
             .join("bili-music");
         let existed = expected.exists();

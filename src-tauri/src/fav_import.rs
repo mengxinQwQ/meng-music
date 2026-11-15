@@ -1,6 +1,6 @@
 use crate::guest_playurl::GuestPlayurlClient;
 use crate::library::{snapshot_from_input, TrackSnapshot, TrackSnapshotInput};
-use bilibili_music_core::{BILIBILI_REFERER, DESKTOP_USER_AGENT};
+use meng_music_core::{BILIBILI_REFERER, DESKTOP_USER_AGENT};
 use reqwest::{
     header::{COOKIE, REFERER, USER_AGENT},
     redirect::Policy,

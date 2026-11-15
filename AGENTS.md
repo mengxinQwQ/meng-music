@@ -71,7 +71,7 @@
 
 ## 发版
 
-- 版本号同时修改 Cargo.toml、src-tauri/Cargo.toml、src-tauri/tauri.conf.json，以及 Cargo.lock 中的 bili-music 与 bilibili-music-core 条目，不升级其他依赖。
+- 版本号同时修改 Cargo.toml、src-tauri/Cargo.toml、src-tauri/tauri.conf.json，以及 Cargo.lock 中的 meng-music 与 meng-music-core 条目，不升级其他依赖。
 - CHANGELOG.md 将“未发布”改为版本号加日期，并保留新的空“未发布”；存储格式有变化时在版本节首写“升级前必读”。
 - 版本提交为 `chore: 版本号 X → Y`，由 Codex 在本地 master 提交、不推送。
 - 用户推送 master、确认 CI 通过并完成发布前全应用回归后，推送 `vX.Y.Z` tag 触发 Release 工作流；检查草稿中的 3 个产物（Windows x64 ZIP、macOS arm64 DMG、macOS x64 DMG）后手动发布。Codex 不打 tag、不发布。

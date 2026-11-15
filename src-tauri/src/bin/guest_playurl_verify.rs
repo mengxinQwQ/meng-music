@@ -5,8 +5,8 @@ mod search;
 #[path = "../wbi.rs"]
 mod wbi;
 
-use bilibili_music_core::{bilibili_cookie_path, BILIBILI_REFERER, DESKTOP_USER_AGENT};
 use guest_playurl::GuestPlayurlClient;
+use meng_music_core::{bilibili_cookie_path, BILIBILI_REFERER, DESKTOP_USER_AGENT};
 use reqwest::header::{ACCEPT_ENCODING, COOKIE, ORIGIN, REFERER, SET_COOKIE, USER_AGENT};
 use reqwest::redirect::Policy;
 use search::SearchClient;

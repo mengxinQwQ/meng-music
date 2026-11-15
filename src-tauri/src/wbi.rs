@@ -1,4 +1,4 @@
-use bilibili_music_core::{BILIBILI_REFERER, DESKTOP_USER_AGENT};
+use meng_music_core::{BILIBILI_REFERER, DESKTOP_USER_AGENT};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::header::{ACCEPT_ENCODING, COOKIE, REFERER, USER_AGENT};
 use serde::Deserialize;

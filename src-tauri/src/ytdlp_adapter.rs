@@ -1,6 +1,4 @@
-use bilibili_music_core::{
-    resolve_bilibili_audio_cancellable_with_page, AudioError, StreamAudioInfo,
-};
+use meng_music_core::{resolve_bilibili_audio_cancellable_with_page, AudioError, StreamAudioInfo};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 

@@ -271,7 +271,7 @@ trait PrepareDependencies: Sync {
         bvid: &str,
         page_hint: Option<GuestPageHint>,
         cancellation: &AtomicBool,
-    ) -> impl std::future::Future<Output = Result<bilibili_music_core::StreamAudioInfo, String>> + Send;
+    ) -> impl std::future::Future<Output = Result<meng_music_core::StreamAudioInfo, String>> + Send;
 
     fn ytdlp(
         &self,
@@ -280,7 +280,7 @@ trait PrepareDependencies: Sync {
         page: Option<u32>,
         cancellation: Arc<AtomicBool>,
         label: &str,
-    ) -> impl std::future::Future<Output = Result<bilibili_music_core::StreamAudioInfo, String>> + Send;
+    ) -> impl std::future::Future<Output = Result<meng_music_core::StreamAudioInfo, String>> + Send;
 
     #[cfg(test)]
     fn before_streams_lock(&self) -> impl std::future::Future<Output = ()> + Send {
@@ -305,7 +305,7 @@ impl PrepareDependencies for RealPrepareDependencies {
         bvid: &str,
         page_hint: Option<GuestPageHint>,
         cancellation: &AtomicBool,
-    ) -> Result<bilibili_music_core::StreamAudioInfo, String> {
+    ) -> Result<meng_music_core::StreamAudioInfo, String> {
         guest.resolve(bvid, page_hint, cancellation).await
     }
 
@@ -316,7 +316,7 @@ impl PrepareDependencies for RealPrepareDependencies {
         page: Option<u32>,
         cancellation: Arc<AtomicBool>,
         label: &str,
-    ) -> Result<bilibili_music_core::StreamAudioInfo, String> {
+    ) -> Result<meng_music_core::StreamAudioInfo, String> {
         resolve_with_ytdlp(bv_id_for_log, resolving_bv_id, page, cancellation, label).await
     }
 }
@@ -616,7 +616,7 @@ mod prepare_tests {
     use super::*;
     use crate::audio_cache::{AudioCacheMetadata, CachedAudio};
     use crate::{fav_import::FavoriteImportClient, ranking::RankingClient, search::SearchClient};
-    use bilibili_music_core::StreamAudioInfo;
+    use meng_music_core::StreamAudioInfo;
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
     use tokio::sync::oneshot;

@@ -28,7 +28,7 @@ mod ytdlp_adapter;
 
 use axum::routing::get;
 use axum::Router;
-use bilibili_music_core::{bilibili_cookie_path, yt_dlp_path};
+use meng_music_core::{bilibili_cookie_path, yt_dlp_path};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;

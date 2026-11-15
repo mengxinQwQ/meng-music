@@ -532,12 +532,9 @@ fn video_detail_request(client: &reqwest::Client, url: &str) -> reqwest::Request
         .get(url)
         .header(
             reqwest::header::USER_AGENT,
-            bilibili_music_core::DESKTOP_USER_AGENT,
+            meng_music_core::DESKTOP_USER_AGENT,
         )
-        .header(
-            reqwest::header::REFERER,
-            bilibili_music_core::BILIBILI_REFERER,
-        )
+        .header(reqwest::header::REFERER, meng_music_core::BILIBILI_REFERER)
 }
 
 fn video_detail_url(endpoint: &str, bvid: &str) -> String {

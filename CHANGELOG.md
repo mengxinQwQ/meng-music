@@ -8,7 +8,7 @@
 
 ### 变更
 
-- 项目更名与去上游化：产品名「萌音乐」、应用标识 `com.meng.music`、包名 `meng-music`；移除上游 CI 工作流、贡献指南与设计稿目录；保留 MIT 原始版权声明，新增 `NOTICE.md` 说明二次开发范围。
+- 项目更名与去上游化：产品名「萌音乐」、应用标识 `com.meng.music`；Rust 包与产物改为 `meng-music` / `meng-music-core`；移除上游 CI 工作流、贡献指南与设计稿目录；保留 MIT 原始版权声明，新增 `NOTICE.md` 说明二次开发范围。
 - 自动更新改为**默认关闭**：不再请求上游发行版；需要时在 `src-tauri/src/commands/updates.rs` 的 `UPDATE_REPO` 填入自己的仓库即可启用。
 - 运行数据统一到 `C:\ProgramData\meng_music`：启动时在 `meng_music`、`.bak`、`bili-music`、`%APPDATA%` 中按「歌单数 → 条目数 → 时间」择优合并，覆盖前备份，`favorites.json` 同样恢复。
 
