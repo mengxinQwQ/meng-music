@@ -80,6 +80,7 @@ const allowedWrites:Readonly<Record<string,string>>={
   "ui/features/settings/appearance.ts:container.scrollTop = target": "歌单列表滚动位置恢复；只写真实滚动容器的偏移，不写节点内容",
   "ui/lyrics.ts:shell.style.setProperty(\"--lyrics-color\", color)": "桌面歌词窗口：只写文档根 CSS 变量，窗口内无 Vue 宿主",
   "ui/lyrics.ts:shell.style.setProperty(\"--lyrics-size\", `${Math.min(96, Math.max(14, size))}px`)": "桌面歌词窗口：只写文档根 CSS 变量",
+  "ui/lyrics.ts:shell.style.setProperty(\"--lyrics-scale\", String(scale))": "桌面歌词窗口：长句自动缩放的 CSS 变量，无 Vue 宿主",
   "ui/lyrics.ts:shell.style.setProperty(\"--lyrics-font\", family)": "桌面歌词窗口：字体 CSS 变量，窗口内无 Vue 宿主",
   "ui/lyrics.ts:shell.style.setProperty(\"--lyrics-trans-size\", `${Math.min(48, Math.max(10, transSize))}px`)": "桌面歌词窗口：翻译字号 CSS 变量",
   "ui/lyrics.ts:shell.style.setProperty(\"--lyrics-align\", alignment)": "桌面歌词窗口：对齐方式 CSS 变量",

@@ -12,6 +12,8 @@ const REFERER: &str = "https://music.163.com/";
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const SONG_BATCH: usize = 300;
+/// 批量重试的下限：再小就没有重试意义了。
+const MIN_SONG_BATCH: usize = 20;
 
 #[derive(Debug, Deserialize)]
 struct Envelope {
@@ -230,11 +232,22 @@ pub(crate) fn merge_tracks(ordered: &[i64], tracks: Vec<ExternalTrack>) -> Vec<E
     merged
 }
 
+/// 网易云 `song/detail` 单次返回条数有上限（实测一次传 300 个 id 只回 201 首），
+/// 所以这里按批请求后核对「请求 vs 返回」，把漏掉的 id 折半重试，直到拿到全部或确认取不到。
 async fn fetch_songs(client: &reqwest::Client, ids: &[i64]) -> Result<Vec<ExternalTrack>, String> {
-    let mut tracks = Vec::new();
-    for chunk in ids.chunks(SONG_BATCH) {
+    let mut collected: Vec<ExternalTrack> = Vec::new();
+    let mut pending: std::collections::VecDeque<i64> = ids.iter().copied().collect();
+    let mut batch = SONG_BATCH;
+    let mut guard = 0usize;
+    while !pending.is_empty() {
+        guard += 1;
+        if guard > 10_000 {
+            break;
+        }
+        let size = batch.min(pending.len());
+        let chunk: Vec<i64> = pending.drain(..size).collect();
         let response = client
-            .get(song_detail_url(chunk))
+            .get(song_detail_url(&chunk))
             .header(reqwest::header::REFERER, REFERER)
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .send()
@@ -250,9 +263,30 @@ async fn fetch_songs(client: &reqwest::Client, ids: &[i64]) -> Result<Vec<Extern
             .text()
             .await
             .map_err(|error| format!("网易云歌曲详情读取失败：{error}"))?;
-        tracks.extend(parse_song_detail_json(&body)?);
+        let got = parse_song_detail_json(&body)?;
+        let got_ids: std::collections::HashSet<String> =
+            got.iter().map(|track| track.song_id.clone()).collect();
+        let missing: Vec<i64> = chunk
+            .iter()
+            .filter(|id| !got_ids.contains(&id.to_string()))
+            .copied()
+            .collect();
+        collected.extend(got);
+        if missing.is_empty() {
+            // 这一批都拿到了，保持原来的批量大小继续。
+            continue;
+        }
+        if batch <= MIN_SONG_BATCH {
+            // 已经压到最小批量还拿不到：这些曲目本身取不到（下架/版权限制），放弃避免死循环。
+            continue;
+        }
+        // 折半重试：先把漏掉的 id 放回队首，再用更小的批量请求。
+        batch = (batch / 2).max(MIN_SONG_BATCH);
+        for id in missing.into_iter().rev() {
+            pending.push_front(id);
+        }
     }
-    Ok(tracks)
+    Ok(collected)
 }
 
 pub(crate) async fn fetch_playlist(

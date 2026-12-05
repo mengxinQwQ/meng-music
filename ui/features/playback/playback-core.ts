@@ -703,6 +703,10 @@ async function loadCurrentTrack({
     // 外部音源没有分P：cid 用 0，照样通知歌词页换歌（否则会一直显示上一首的歌词）。
     window.dispatchEvent(new CustomEvent("bili-track-changed", { detail: { bvid: video.bvid, cid: page?.cid ?? getSessionSnapshot().currentPages[0]?.cid ?? 0 } }));
     await refreshTrackLoudness(info.audioUrl);
+    // 响度分析可能耗时几秒；等待期间用户可能又切了歌，此时绝不能再用旧地址覆盖音频。
+    if (!getRequestActions().isCurrent(requestVersion)) {
+      return;
+    }
     getRequestActions().activateAudio(requestVersion, info.audioUrl, performance.now());
     audio.src = info.audioUrl;
     audio.load();

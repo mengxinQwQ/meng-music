@@ -122,20 +122,50 @@ async function applyCustomFont(url: string): Promise<void> {
 }
 
 /// 窗口宽度跟着文字走：拖动时看到的范围就和歌词本身差不多大。
+function applyFitScale(scale: number): void {
+  shell.style.setProperty("--lyrics-scale", String(scale));
+}
+
+/// 可用宽度：优先用当前显示器宽度（留边），取不到时退回 1600。
+async function availableWidth(): Promise<number> {
+  const windowApi = window.__TAURI__?.window?.getCurrentWindow?.();
+  try {
+    const monitor = await windowApi?.currentMonitor?.();
+    const factor = monitor?.scaleFactor || window.devicePixelRatio || 1;
+    const physical = monitor?.size?.width ?? 0;
+    if (physical > 0) return Math.max(320, Math.min(3840, physical / factor - 48));
+  } catch {
+    // 忽略：退回默认宽度。
+  }
+  return 1600;
+}
+
 function fitWindow(): void {
   const windowApi = window.__TAURI__?.window?.getCurrentWindow?.();
   if (!windowApi?.setSize) return;
   requestAnimationFrame(() => {
-    const scale = window.devicePixelRatio || 1;
-    const textWidth = Math.max(lineElement?.scrollWidth ?? 0, transElement?.scrollWidth ?? 0);
-    const textHeight = (lineElement?.offsetHeight ?? 0) + (transElement?.offsetHeight ?? 0);
-    const width = Math.min(1600, Math.max(180, textWidth + 48));
-    const height = Math.min(260, Math.max(56, textHeight + 20));
-    const position = new window.__TAURI__.dpi.PhysicalSize(
-      Math.round(width * scale),
-      Math.round(height * scale),
-    );
-    void windowApi.setSize(position).catch(() => {});
+    void (async () => {
+      // 先按 1.0 量一次，长句超出屏幕时缩小字体，保证整句仍在窗口里居中显示。
+      applyFitScale(1);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const limit = await availableWidth();
+      const scale = window.devicePixelRatio || 1;
+      const textWidth = Math.max(lineElement?.scrollWidth ?? 0, transElement?.scrollWidth ?? 0);
+      const textHeight = (lineElement?.offsetHeight ?? 0) + (transElement?.offsetHeight ?? 0);
+      let fit = 1;
+      if (textWidth > 0 && textWidth + 48 > limit) {
+        fit = Math.max(0.55, (limit - 48) / textWidth);
+        applyFitScale(fit);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
+      const width = Math.min(limit, Math.max(180, textWidth * fit + 48));
+      const height = Math.min(260, Math.max(56, textHeight * fit + 20));
+      const position = new window.__TAURI__.dpi.PhysicalSize(
+        Math.round(width * scale),
+        Math.round(height * scale),
+      );
+      void windowApi.setSize(position).catch(() => {});
+    })();
   });
 }
 

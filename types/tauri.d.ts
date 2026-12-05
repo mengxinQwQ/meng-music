@@ -20,6 +20,8 @@ interface TauriWindowHandle {
   onMoved(handler: (event: TauriEvent<TauriPosition>) => void): Promise<() => void>;
   outerPosition(): Promise<TauriPosition>;
   outerSize(): Promise<TauriSize>;
+  currentMonitor(): Promise<TauriMonitor | null>;
+  primaryMonitor(): Promise<TauriMonitor | null>;
   setPosition(position: TauriPosition): Promise<void>;
   setSize(size: TauriSize): Promise<void>;
   maximize(): Promise<void>;
@@ -29,6 +31,7 @@ interface TauriWindowHandle {
 interface TauriMonitor {
   position: TauriPosition;
   size: TauriSize;
+  scaleFactor: number;
 }
 
 interface Window {
