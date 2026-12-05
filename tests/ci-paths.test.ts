@@ -13,9 +13,12 @@ function assertRepositoryPaths(root: string, source: string, command: string): v
   }
 }
 
-test("workflow and package script repository paths exist", () => {
-  const root = path.join(import.meta.dirname, "..");
-  const workflows = path.join(root, ".github/workflows");
+const root = path.join(import.meta.dirname, "..");
+const workflows = path.join(root, ".github/workflows");
+// 二次开发版移除了上游 CI 配置：没有 workflows 时跳过这部分校验。
+const ciMissing = !fs.existsSync(workflows);
+
+test("workflow and package script repository paths exist", { skip: ciMissing && "已移除 .github/workflows" }, () => {
   for (const file of fs.readdirSync(workflows).filter(name => name.endsWith(".yml"))) {
     assertRepositoryPaths(root, `.github/workflows/${file}`, fs.readFileSync(path.join(workflows, file), "utf8"));
   }
@@ -45,7 +48,7 @@ run: |
   }
 });
 
-test("CI runs every branch and cancels superseded runs only for the same workflow and ref", () => {
+test("CI runs every branch and cancels superseded runs only for the same workflow and ref", { skip: ciMissing && "已移除 .github/workflows" }, () => {
   const workflow = fs.readFileSync(path.join(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
   assert.match(workflow, /push:\r?\n\s+branches: \["\*\*"\]/);
   assert.match(workflow, /  pull_request:/);

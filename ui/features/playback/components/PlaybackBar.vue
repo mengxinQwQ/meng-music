@@ -114,8 +114,9 @@ onBeforeUnmount(() => { closeMenus(); });
       <div class="transport-area">
         <div class="transport-controls" aria-label="播放控制">
           <span class="player-more play-mode-menu">
-            <button id="loop-mode-button" class="mode-button icon-mode" type="button" :data-loop-mode="controls.loopMode" :data-shuffle="controls.shuffle ? 'true' : undefined" :title="modeLabel()" :aria-label="modeLabel()" :class="{ 'is-active': controls.loopActive || controls.shuffle }" aria-haspopup="true" :aria-expanded="modeMenuOpen ? 'true' : 'false'" @click="toggleModeMenuFrom($event)" >
+            <button id="loop-mode-button" class="mode-button icon-mode" type="button" :data-loop-mode="controls.loopMode" :data-shuffle="controls.shuffle ? 'true' : undefined" :title="modeLabel()" :aria-label="modeLabel()" :class="{ 'is-active': controls.loopActive || controls.shuffle, 'has-caption': controls.shuffle }" aria-haspopup="true" :aria-expanded="modeMenuOpen ? 'true' : 'false'" @click="toggleModeMenuFrom($event)" >
               <Icon :name="modeIcon()" />
+              <span v-if="controls.shuffle" class="mode-caption">{{ modeLabel() }}</span>
             </button>
             <span v-if="modeMenuOpen" class="track-menu-list player-menu-list" role="menu">
               <button type="button" role="menuitem" class="track-menu-item" :class="{ 'is-active': isMode('single') }" @click="pickMode('single')">单曲循环</button>

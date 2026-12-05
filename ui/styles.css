@@ -3264,6 +3264,27 @@ svg {
   font-size: 12px;
 }
 
+/* 随机模式：图标下方显示当前模式（均衡/新鲜/怀旧），按钮尺寸保持不变。 */
+#loop-mode-button.has-caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  line-height: 1;
+}
+
+#loop-mode-button.has-caption svg {
+  width: 16px;
+  height: 16px;
+}
+
+#loop-mode-button .mode-caption {
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .mode-button svg,
 .shuffle-control svg {
   width: 18px;
