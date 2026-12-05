@@ -241,3 +241,4 @@ cargo tauri build
   <br />
   <sub>由 Tauri + Rust + Vue 构建 · 仅供学习研究</sub>
 </div>
+安卓版：https://github.com/mengxinQwQ/meng-music-android
