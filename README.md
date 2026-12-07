@@ -13,7 +13,6 @@
     <img src="https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
     <img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="License" />
   </p>
-介绍视频：https://www.bilibili.com/video/BV1UxkDz1EAA/
   <p>
     <a href="#-核心特性">功能</a>
     ·
@@ -23,6 +22,7 @@
     ·
     <a href="NOTICE.md">版权与致谢</a>
   </p>
+  介绍视频：https://www.bilibili.com/video/BV1UxkDz1EAA/
 </div>
 
 > [!NOTE]
